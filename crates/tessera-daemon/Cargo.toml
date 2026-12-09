@@ -1,0 +1,20 @@
+[package]
+name = "tessera-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless JSON-RPC daemon for the Tessera Electron shell"
+
+[dependencies]
+tessera-service = { path = "../tessera-service" }
+tessera-host-shim = { path = "../tessera-host-shim" }
+tessera-core = { path = "../tessera-core" }
+tessera-languageserver = { path = "../tessera-languageserver" }
+tessera-sqlparse = { path = "../tessera-sqlparse" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = "0.1"
+
+[[bin]]
+name = "tessera-daemon"
+path = "src/main.rs"

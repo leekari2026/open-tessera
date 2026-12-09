@@ -1,0 +1,106 @@
+name: Dist
+
+# 三端原生打包：每个系统在自己的 runner 上跑 `npm run dist`，
+# 由 dist.mjs 自动探测宿主机平台/架构并产出对应安装包。
+#
+# - Windows：NSIS 安装包 + 便携 ZIP
+# - macOS：DMG + ZIP（配置了 APPLE_ID / APPLE_APP_SPECIFIC_PASSWORD /
+#   APPLE_TEAM_ID 时自动公证，否则出未签名包）
+# - Linux：AppImage + deb（运行验证需要 FUSE 或 --appimage-extract-and-run）
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  dist:
+    name: 打包（${{ matrix.artifact }}）
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: windows
+          - os: macos-14
+            artifact: macos
+          - os: ubuntu-22.04
+            artifact: linux
+    defaults:
+      run:
+        working-directory: crates/tessera-desktop/electron
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            crates/tessera-desktop/electron/package-lock.json
+            crates/tessera-desktop/ui/package-lock.json
+
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 缓存 Rust 依赖
+        uses: Swatinem/rust-cache@v2
+
+      - name: Linux 打包依赖
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fakeroot dpkg rpm libfuse2
+
+      - name: 安装依赖
+        run: |
+          npm ci
+          npm ci --prefix ../ui
+
+      - name: 方法对等闸门
+        run: npm run check
+
+      - name: 打包（宿主机自动探测）
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: npm run dist
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: tessera-${{ matrix.artifact }}
+          path: |
+            dist/electron/*.exe
+            dist/electron/*.zip
+            dist/electron/*.dmg
+            dist/electron/*.AppImage
+            dist/electron/*.deb
+          if-no-files-found: error
+
+  checksums:
+    name: 汇总校验和
+    needs: dist
+    runs-on: ubuntu-latest
+    steps:
+      - name: 下载全部产物
+        uses: actions/download-artifact@v4
+        with:
+          pattern: tessera-*
+          merge-multiple: true
+          path: artifacts
+
+      - name: 生成 SHA256SUMS
+        run: |
+          cd artifacts
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: 上传校验和
+        uses: actions/upload-artifact@v4
+        with:
+          name: SHA256SUMS
+          path: artifacts/SHA256SUMS

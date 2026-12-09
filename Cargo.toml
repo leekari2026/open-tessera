@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/tessera-core",
+    "crates/tessera-sqlparse",
+    "crates/tessera-languageserver",
+    "crates/tessera-drivers",
+    "crates/tessera-ai",
+    "crates/tessera-secret",
+    "crates/tessera-host-shim-macros",
+    "crates/tessera-host-shim",
+    "crates/tessera-service",
+    "crates/tessera-daemon",
+    "crates/tessera-cli",
+]
+
+[workspace.package]
+version = "0.6.0"
+edition = "2021"
+license = "Apache-2.0"
+authors = ["tessera"]
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+dirs = "5"
+
+[profile.release]
+opt-level = 2
+lto = "thin"

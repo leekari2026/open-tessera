@@ -1,0 +1,27 @@
+[package]
+name = "tessera-service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless Tessera command service (no GUI/webview dependency)"
+
+[dependencies]
+tessera-core = { path = "../tessera-core" }
+tessera-drivers = { path = "../tessera-drivers" }
+tessera-sqlparse = { path = "../tessera-sqlparse" }
+tessera-languageserver = { path = "../tessera-languageserver" }
+tessera-ai = { path = "../tessera-ai" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+dirs = { workspace = true }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-appender = "0.2"
+rust_xlsxwriter = "0.102"
+encoding_rs = "0.8"
+# 宿主兼容层：命令实现用 `hostshim::State` / `AppHandle` / `#[hostshim::command]`，
+# 由 daemon 注入事件出口，不依赖任何 GUI 框架。
+hostshim = { package = "tessera-host-shim", path = "../tessera-host-shim" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation", "Win32_Globalization"] }

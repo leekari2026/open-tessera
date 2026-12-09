@@ -1,0 +1,117 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+  # 编译产物尽量小，减少缓存压力。
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-14]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: 缓存依赖
+        uses: Swatinem/rust-cache@v2
+
+      - name: Linux 系统依赖
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          # daemon 用 native-tls（Linux 上是 OpenSSL），其余依赖都是纯 Rust。
+          sudo apt-get install -y libssl-dev pkg-config
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: 测试
+        run: cargo test --workspace
+
+  frontend:
+    name: 前端
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates/tessera-desktop/ui
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: crates/tessera-desktop/ui/package-lock.json
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 类型检查
+        run: npx tsc --noEmit
+
+      - name: 自检
+        run: npm run check
+
+      - name: 构建（Electron 渲染层）
+        run: npm run build
+
+  electron:
+    name: Electron 壳（Windows）
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: crates/tessera-desktop/electron
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            crates/tessera-desktop/electron/package-lock.json
+            crates/tessera-desktop/ui/package-lock.json
+
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 缓存依赖
+        uses: Swatinem/rust-cache@v2
+
+      - name: 安装依赖（壳 + 渲染层）
+        run: |
+          npm ci
+          npm ci --prefix ../ui
+
+      - name: 方法对等闸门 + 打包自测
+        run: npm run check
+
+      - name: 壳层类型检查
+        run: npm run typecheck
+
+      - name: 构建壳与渲染层
+        run: |
+          npm run build:main
+          npm run build --prefix ../ui
+
+      - name: 构建 daemon 并冒烟
+        run: |
+          cargo build -p tessera-daemon
+          node tests/smoke.mjs

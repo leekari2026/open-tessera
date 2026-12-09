@@ -1,0 +1,32 @@
+{
+  "name": "tessera-ui",
+  "private": true,
+  "version": "0.6.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "check": "esbuild src/selfTest.ts --bundle --platform=node --format=esm --outfile=.selftest.mjs --log-level=warning && node .selftest.mjs",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@codemirror/autocomplete": "^6",
+    "@codemirror/lang-sql": "^6",
+    "@codemirror/lint": "^6.9.7",
+    "@codemirror/search": "^6",
+    "@codemirror/state": "^6",
+    "@codemirror/view": "^6",
+    "@lezer/highlight": "^1.2.5",
+    "codemirror": "^6",
+    "react": "^19",
+    "react-dom": "^19"
+  },
+  "devDependencies": {
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "^5",
+    "esbuild": "^0.25",
+    "typescript": "^5.9",
+    "vite": "^7"
+  }
+}

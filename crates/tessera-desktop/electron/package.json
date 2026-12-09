@@ -1,0 +1,23 @@
+{
+  "name": "tessera-electron",
+  "private": true,
+  "version": "0.6.0",
+  "description": "Tessera Electron shell",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "typecheck": "node ../ui/node_modules/typescript/bin/tsc --noEmit -p tsconfig.json",
+    "check": "node scripts/check-methods.mjs && node --test tests/pure.test.mjs",
+    "build:main": "node scripts/build.mjs",
+    "start": "electron .",
+    "dev": "electron . --dev --devtools",
+    "test": "node tests/smoke.mjs",
+    "dist": "node scripts/dist.mjs"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "playwright": "^1.65.2"
+  },
+  "author": "Tessera"
+}

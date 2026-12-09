@@ -1,0 +1,37 @@
+# Rust 构建产物
+/target
+**/*.rs.bk
+*.pdb
+
+# 本地数据与日志
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.log
+
+# 前端
+crates/tessera-desktop/ui/node_modules
+crates/tessera-desktop/ui/dist
+crates/tessera-desktop/ui/.selftest.mjs
+
+# Electron 壳
+crates/tessera-desktop/electron/node_modules
+crates/tessera-desktop/electron/dist
+
+# 打包产物
+/dist
+
+# 文档与本地脚本（不入库）
+/docs
+/scripts
+
+# 工具与 IDE
+.playwright-mcp/
+.zcode/
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db

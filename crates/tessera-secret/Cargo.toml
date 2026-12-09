@@ -1,0 +1,18 @@
+[package]
+name = "tessera-secret"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "OS-backed secret storage for Tessera: DPAPI / Keychain / Secret Service"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.5"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# 用 async 版 Secret Service（zbus 纯 Rust，不依赖 libdbus 的 C 库），
+# 再由 keyring 的同步 Entry 包一层；async-io 避免 tokio 主线程死锁的坑。
+keyring = { version = "3.6", default-features = false, features = [
+    "async-secret-service",
+    "crypto-rust",
+    "async-io",
+] }

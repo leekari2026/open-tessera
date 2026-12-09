@@ -1,0 +1,66 @@
+appId: com.tessera.desktop
+productName: Tessera
+copyright: Apache-2.0
+
+directories:
+  output: ../../../dist/electron
+  buildResources: .
+
+files:
+  - dist/**/*
+  - package.json
+
+asar: true
+
+# daemon 由 scripts/dist.mjs 按 <os>-<arch> 放进 bin/，运行时 main.ts 按同一规则定位。
+
+artifactName: Tessera-${version}-${os}-${arch}.${ext}
+
+win:
+  icon: ../icons/icon.ico
+  target:
+    - nsis
+    - zip
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Tessera
+  installerLanguages:
+    - zh_CN
+    - en_US
+  artifactName: Tessera-${version}-${os}-${arch}-setup.${ext}
+
+# 便携版 ZIP 没有独立配置，沿用顶层 artifactName：Tessera-<version>-win-<arch>.zip。
+
+mac:
+  # 512×512 的 PNG，electron-builder 据此生成 icns。
+  icon: ../icons/icon.png
+  category: public.app-category.developer-tools
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  target:
+    - dmg
+    - zip
+
+dmg:
+  artifactName: Tessera-${version}-${os}-${arch}.${ext}
+
+linux:
+  icon: ../icons/icon.png
+  category: Development
+  maintainer: Tessera
+  target:
+    - AppImage
+    - deb
+
+appImage:
+  artifactName: Tessera-${version}-${os}-${arch}.${ext}
+
+deb:
+  artifactName: Tessera-${version}-${os}-${arch}.${ext}
