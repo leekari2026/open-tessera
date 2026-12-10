@@ -13,6 +13,8 @@ pub enum ServerObjectKind {
     Tablespace,
     /// PostgreSQL 已安装扩展（`pg_extension`）。
     Extension,
+    /// PostgreSQL 自定义类型（enum / domain / composite / range）。
+    Type,
 }
 
 impl ServerObjectKind {
@@ -21,6 +23,7 @@ impl ServerObjectKind {
             Self::Event => "event",
             Self::Tablespace => "tablespace",
             Self::Extension => "extension",
+            Self::Type => "type",
         }
     }
 
@@ -30,6 +33,7 @@ impl ServerObjectKind {
             "event" => Some(Self::Event),
             "tablespace" => Some(Self::Tablespace),
             "extension" => Some(Self::Extension),
+            "type" => Some(Self::Type),
             _ => None,
         }
     }
@@ -52,4 +56,22 @@ pub struct AvailableExtension {
     /// 已安装时为当前版本，否则 None。
     pub installed_version: Option<String>,
     pub comment: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_object_kinds_round_trip() {
+        for kind in [
+            ServerObjectKind::Event,
+            ServerObjectKind::Tablespace,
+            ServerObjectKind::Extension,
+            ServerObjectKind::Type,
+        ] {
+            assert_eq!(ServerObjectKind::parse(kind.as_str()), Some(kind));
+        }
+        assert_eq!(ServerObjectKind::parse("unknown"), None);
+    }
 }

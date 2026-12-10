@@ -64,7 +64,7 @@ export function RoutineEditor({ conn, tab, drivers, onToast }: Props) {
     let cancelled = false;
     setError(null);
     api
-      .routineSource(conn.id, routine.oid)
+      .routineSource(conn.id, namespace, routine.key)
       .then(
         (result) => {
           if (!cancelled) setSource(result);
@@ -76,7 +76,7 @@ export function RoutineEditor({ conn, tab, drivers, onToast }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [conn.id, routine, reloadKey]);
+  }, [conn.id, namespace, routine, reloadKey]);
 
   // 这次标签页上的调试会话；别的标签页在调试时为 null。
   const own = debug.tabId === tab.id ? debug : null;

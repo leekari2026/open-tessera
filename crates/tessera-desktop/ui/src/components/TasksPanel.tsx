@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "../platform/core";
-import type { Conn } from "../types";
+import type { Conn, TransferSpec } from "../types";
+import { transferSummary } from "../transferPlan";
 import { t } from "../i18n";
 
 /** 计划任务的动作。与后端 `TaskAction` 对齐（tagged by `kind`）。 */
 export type TaskAction =
   | { kind: "backup"; directory: string; prefix: string }
-  | { kind: "query"; sql: string; logResult: boolean };
+  | { kind: "query"; sql: string; logResult: boolean }
+  | { kind: "transfer"; spec: TransferSpec };
 
 export type ScheduledTask = {
   id: string;
@@ -131,7 +133,11 @@ export function TasksPanel({ conns, onClose }: Props) {
               </div>
               <div className="task-schedule">
                 {task.schedule}
-                {task.action.kind === "backup" ? t(" · 备份") : t(" · 执行 SQL")}
+                {task.action.kind === "backup"
+                  ? t(" · 备份")
+                  : task.action.kind === "transfer"
+                    ? t(" · 导出表")
+                    : t(" · 执行 SQL")}
               </div>
               {task.lastRun ? (
                 <div className="task-last">
@@ -233,27 +239,40 @@ function TaskEditor({
           />
         </span>
       </label>
-      <label className="settings-row">
-        <span className="settings-label">{t("类型")}</span>
-        <span className="settings-control">
-          <select
-            value={task.action.kind}
-            onChange={(event) =>
-              update({
-                action:
-                  event.target.value === "backup"
-                    ? { kind: "backup", directory: "", prefix: "backup" }
-                    : { kind: "query", sql: "", logResult: false },
-              })
-            }
-          >
-            <option value="backup">{t("备份到 SQL 文件")}</option>
-            <option value="query">{t("执行 SQL")}</option>
-          </select>
-        </span>
-      </label>
+      {task.action.kind === "transfer" ? (
+        <div className="settings-row">
+          <span className="settings-label">{t("动作")}</span>
+          <span className="settings-control designer-note">
+            {transferSummary(task.action.spec)}
+          </span>
+        </div>
+      ) : (
+        <label className="settings-row">
+          <span className="settings-label">{t("类型")}</span>
+          <span className="settings-control">
+            <select
+              value={task.action.kind}
+              onChange={(event) =>
+                update({
+                  action:
+                    event.target.value === "backup"
+                      ? { kind: "backup", directory: "", prefix: "backup" }
+                      : { kind: "query", sql: "", logResult: false },
+                })
+              }
+            >
+              <option value="backup">{t("备份到 SQL 文件")}</option>
+              <option value="query">{t("执行 SQL")}</option>
+            </select>
+          </span>
+        </label>
+      )}
 
-      {task.action.kind === "backup" ? (
+      {task.action.kind === "transfer" ? (
+        <div className="designer-note">
+          {t("导出任务在「导出表」对话框中创建；这里可以改名称、计划和启停。")}
+        </div>
+      ) : task.action.kind === "backup" ? (
         <>
           <label className="settings-row">
             <span className="settings-label">{t("目录")}</span>

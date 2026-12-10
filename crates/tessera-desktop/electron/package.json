@@ -11,7 +11,8 @@
     "start": "electron .",
     "dev": "electron . --dev --devtools",
     "test": "node tests/smoke.mjs",
-    "dist": "node scripts/dist.mjs"
+    "dist": "node scripts/dist.mjs",
+    "test:ui": "node tests/ui-smoke.mjs"
   },
   "devDependencies": {
     "electron": "^45.6.1",

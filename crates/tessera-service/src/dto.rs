@@ -111,6 +111,10 @@ pub struct SchemaCapabilitiesDto {
     pub has_tablespaces: bool,
     /// 对象树有「扩展」分类 + 管理扩展对话框。
     pub has_extensions: bool,
+    /// 对象树有「类型」分类（enum / domain / composite / range）。
+    pub has_types: bool,
+    /// 信息窗格能查看「使用 / 被使用」依赖（pg_depend）。
+    pub has_dependencies: bool,
     /// 库右键「查看主表」（sqlite_master）。
     pub has_master_table: bool,
 }
@@ -137,6 +141,8 @@ impl From<tessera_core::SchemaCapabilities> for SchemaCapabilitiesDto {
             has_events: cap.has_events,
             has_tablespaces: cap.has_tablespaces,
             has_extensions: cap.has_extensions,
+            has_types: cap.has_types,
+            has_dependencies: cap.has_dependencies,
             has_master_table: cap.has_master_table,
         }
     }

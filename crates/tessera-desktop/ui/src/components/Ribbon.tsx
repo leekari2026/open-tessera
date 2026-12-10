@@ -20,6 +20,8 @@ type Props = {
   onOpenAi: () => void;
   /** 把当前库导出为 SQL 脚本。 */
   onBackup: () => void;
+  /** 导出当前库的一张或多张表为 CSV / XLSX。 */
+  onExportTables: () => void;
   /** 打开全局设置。 */
   onSettings: () => void;
 };
@@ -80,6 +82,7 @@ export function Ribbon({
   onOpenPanel,
   onOpenAi,
   onBackup,
+  onExportTables,
   onSettings,
 }: Props) {
   return (
@@ -146,6 +149,13 @@ export function Ribbon({
           onClick={onBackup}
           disabled={!connected}
           title={t("把当前库导出为 SQL 脚本")}
+        />
+        <RibbonButton
+          icon="table"
+          label={t("导出表")}
+          onClick={onExportTables}
+          disabled={!connected}
+          title={t("把一张或多张表导出为 CSV / XLSX，可保存为计划任务")}
         />
         <RibbonButton
           icon="clock"

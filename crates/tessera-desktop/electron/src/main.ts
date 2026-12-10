@@ -24,6 +24,12 @@ type IpcResult = { ok: true; value: unknown } | { ok: false; error: string };
 const RESTART_WINDOW_MS = 60_000;
 const MAX_RESTARTS = 3;
 
+/**
+ * 自动化测试：`TESSERA_HEADLESS=1` 时窗口保持隐藏。
+ * Playwright 仍能通过渲染进程 DOM / CDP 驱动界面，但不会弹窗、不会抢焦点。
+ */
+const headlessWindow = process.env.TESSERA_HEADLESS === "1";
+
 let win: BrowserWindow | null = null;
 let daemon: DaemonClient | null = null;
 let quitting = false;
@@ -106,7 +112,7 @@ function createWindow(): void {
     if (!devtools) event.preventDefault();
   });
 
-  win.once("ready-to-show", () => win?.show());
+  if (!headlessWindow) win.once("ready-to-show", () => win?.show());
   win.on("closed", () => {
     win = null;
   });
@@ -361,6 +367,7 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on("second-instance", () => {
     if (!win) return;
+    if (headlessWindow) return;
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();

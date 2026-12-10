@@ -4,10 +4,12 @@ use mysql::{OptsBuilder, Pool, Value as MyValue};
 use tessera_core::{
     Column, ColumnDef, ColumnInfo, Connection, ConnectionForm, ConnectionProfile, DbUser,
     Driver, ExplainOptions, ForeignKeyInfo, Grant, NamespaceOptions, QueryOptions, QueryResult,
-    Result, SchemaGraph, ServerSession, SslMode, TableAlter, TableCatalog, TableInfo, TableKind,
-    TableStat, TesseraError, Value, AlterCapabilities, SchemaCapabilities,
+    Result, RoutineInfo, RoutineKind, RoutineSource, SchemaGraph, ServerSession, SslMode,
+    TableAlter, TableCatalog, TableInfo, TableKind, TableStat, TesseraError, Value,
+    AlterCapabilities, SchemaCapabilities,
 };
 use tessera_core::driver::CATALOG_TABLE_LIMIT;
+use tessera_core::{body_line_offset, routine::normalize_newlines};
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -23,6 +25,8 @@ type EventRow = (
     Option<String>,
     Option<String>,
 );
+/// information_schema.ROUTINES 的一行：名称 / 类型 / 返回类型 / 注释 / 参数签名。
+type RoutineRow = (String, String, Option<String>, Option<String>, String);
 
 /// 渲染 MySQL 的列定义片段（`ADD COLUMN` / `MODIFY COLUMN` 共用）。
 fn mysql_column_def(driver: &MySqlDriver, column: &ColumnDef) -> String {
@@ -101,6 +105,8 @@ impl Driver for MySqlDriver {
             // Navicat 把事件 / 表空间放在「其它」里（手册 p50）。
             has_events: true,
             has_tablespaces: true,
+            // 存储过程 / 函数：information_schema.ROUTINES + SHOW CREATE。
+            has_routines: true,
             ..SchemaCapabilities::SQL
         }
     }
@@ -647,6 +653,8 @@ impl Connection for MySqlConnection {
                     .collect())
             }
             ServerObjectKind::Extension => Ok(Vec::new()),
+            // MySQL 没有自定义类型分类；由 capability 控制不展示。
+            ServerObjectKind::Type => Ok(Vec::new()),
         }
     }
 
@@ -687,6 +695,115 @@ impl Connection for MySqlConnection {
             .position(|column| column.name == "SQL_ORIGINAL_STATEMENT")
             .unwrap_or(3);
         Ok(row.get(at).map(|v| v.display()).unwrap_or_default())
+    }
+
+    /// 存储过程 / 函数：`information_schema.ROUTINES`，参数签名从
+    /// `information_schema.PARAMETERS` 拼出来。
+    fn routines_in(&mut self, namespace: Option<&str>) -> Result<Vec<RoutineInfo>> {
+        let rows: Vec<RoutineRow> = self
+            .conn
+            .exec(
+                "SELECT r.ROUTINE_NAME, r.ROUTINE_TYPE, r.DTD_IDENTIFIER, \
+                        r.ROUTINE_COMMENT, \
+                        COALESCE((SELECT GROUP_CONCAT( \
+                                    CONCAT(COALESCE(p.PARAMETER_MODE, 'IN'), ' ', \
+                                           p.PARAMETER_NAME, ' ', p.DTD_IDENTIFIER) \
+                                    ORDER BY p.ORDINAL_POSITION SEPARATOR ', ') \
+                                  FROM information_schema.PARAMETERS p \
+                                  WHERE p.SPECIFIC_SCHEMA = r.ROUTINE_SCHEMA \
+                                    AND p.SPECIFIC_NAME = r.ROUTINE_NAME \
+                                    AND p.ROUTINE_TYPE = r.ROUTINE_TYPE \
+                                    AND p.ORDINAL_POSITION > 0), '') \
+                 FROM information_schema.ROUTINES r \
+                 WHERE r.ROUTINE_SCHEMA = COALESCE(?, DATABASE()) \
+                 ORDER BY r.ROUTINE_TYPE, r.ROUTINE_NAME",
+                (namespace,),
+            )
+            .map_err(|e| TesseraError::Sql(e.to_string()))?;
+        Ok(rows
+            .into_iter()
+            .map(|(name, routine_type, return_type, comment, arguments)| {
+                let is_procedure = routine_type.eq_ignore_ascii_case("PROCEDURE");
+                let kind = if is_procedure {
+                    RoutineKind::Procedure
+                } else {
+                    RoutineKind::Function
+                };
+                RoutineInfo {
+                    key: format!("{}:{}", kind.as_str(), name),
+                    name,
+                    kind,
+                    // MySQL / MariaDB 的例程只有 SQL 一种语言。
+                    language: String::from("SQL"),
+                    arguments,
+                    return_type: if is_procedure { None } else { return_type },
+                    comment: comment.filter(|value| !value.is_empty()),
+                    // MySQL 没有可用的对象 id；调试也只支持 PostgreSQL。
+                    oid: 0,
+                }
+            })
+            .collect())
+    }
+
+    /// 存储过程 / 函数的定义：`SHOW CREATE PROCEDURE|FUNCTION` 带库名限定。
+    fn routine_source(
+        &mut self,
+        namespace: Option<&str>,
+        key: &str,
+    ) -> Result<RoutineSource> {
+        let (kind, name) = key
+            .split_once(':')
+            .ok_or_else(|| TesseraError::Sql(format!("无效的函数标识: {key}")))?;
+        let (keyword, routine_type) = match kind {
+            "procedure" => ("PROCEDURE", "PROCEDURE"),
+            "function" => ("FUNCTION", "FUNCTION"),
+            _ => {
+                return Err(TesseraError::Sql(format!(
+                    "无效的函数类型: {kind}（应为 function 或 procedure）"
+                )))
+            }
+        };
+        let escaped = name.replace('`', "``");
+        let qualified = match namespace {
+            Some(db) if !db.is_empty() => {
+                format!("`{}`.`{}`", db.replace('`', "``"), escaped)
+            }
+            _ => format!("`{escaped}`"),
+        };
+        let result = self.query_with(
+            &format!("SHOW CREATE {keyword} {qualified}"),
+            QueryOptions { max_rows: 1 },
+        )?;
+        let row = result
+            .rows
+            .first()
+            .ok_or_else(|| TesseraError::Sql(format!("存储过程或函数不存在: {name}")))?;
+        // 列名是 `Create Procedure` / `Create Function`，按前缀找，别数下标。
+        let at = result
+            .columns
+            .iter()
+            .position(|column| column.name.starts_with("Create "))
+            .unwrap_or(2);
+        let ddl = normalize_newlines(&row.get(at).map(|value| value.display()).unwrap_or_default());
+        let body: Option<String> = self
+            .conn
+            .exec(
+                "SELECT ROUTINE_DEFINITION FROM information_schema.ROUTINES \
+                 WHERE ROUTINE_SCHEMA = COALESCE(?, DATABASE()) \
+                   AND ROUTINE_NAME = ? AND ROUTINE_TYPE = ?",
+                (namespace, name, routine_type),
+            )
+            .map_err(|e| TesseraError::Sql(e.to_string()))?
+            .into_iter()
+            .next()
+            .flatten();
+        let body = normalize_newlines(&body.unwrap_or_default());
+        let body_line_offset = body_line_offset(&ddl, &body);
+        Ok(RoutineSource {
+            ddl,
+            body,
+            body_line_offset,
+        })
     }
 
     fn schema_in(&mut self, namespace: Option<&str>) -> Result<Vec<TableInfo>> {

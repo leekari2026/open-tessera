@@ -61,6 +61,10 @@ export type SchemaCapabilities = {
   hasTablespaces: boolean;
   /** 对象树有「扩展」分类 + 管理扩展对话框（PostgreSQL）。 */
   hasExtensions: boolean;
+  /** 对象树有「类型」分类（PostgreSQL 的 enum / domain / composite / range）。 */
+  hasTypes: boolean;
+  /** 信息窗格能查看「使用 / 被使用」依赖（PostgreSQL 的 pg_depend）。 */
+  hasDependencies: boolean;
   /** 库右键「查看主表」（SQLite 的 sqlite_master）。 */
   hasMasterTable: boolean;
 };
@@ -180,6 +184,8 @@ export function capabilitiesOf(
       hasEvents: false,
       hasTablespaces: false,
       hasExtensions: false,
+      hasTypes: false,
+      hasDependencies: false,
       hasMasterTable: false,
     }
   );
@@ -742,13 +748,101 @@ export type TabKind =
 export type ObjectKind = "table" | "view" | "matview" | "sequence";
 
 /** 长尾服务器对象：Navicat 的「其它」与管理扩展（手册 p50 / p68）。 */
-export type ServerObjectKind = "event" | "tablespace" | "extension";
+export type ServerObjectKind = "event" | "tablespace" | "extension" | "type";
 
 export type ServerObject = {
   name: string;
   kind: ServerObjectKind;
   /** 附加列的值，顺序见 `serverObjectColumns(kind)`。 */
   fields: string[];
+};
+
+/** 依赖关系里的一个对象（PostgreSQL `pg_identify_object`）。 */
+export type ObjectDependency = {
+  /** `pg_identify_object` 的类型原文：table / view / sequence / index / function … */
+  kind: string;
+  schema: string | null;
+  name: string;
+  /** 完整标识，例如 `public.orders.id`。 */
+  identity: string;
+  /** n 普通 / a 自动 / i 内部。 */
+  dependencyType: string;
+  /** 当前对象内部产生依赖的部分（列名）。 */
+  detail: string | null;
+};
+
+/** 一个对象的双向依赖。 */
+export type ObjectDependencies = {
+  /** 当前对象依赖谁。 */
+  uses: ObjectDependency[];
+  /** 谁依赖当前对象（DROP 时会被牵连）。 */
+  usedBy: ObjectDependency[];
+};
+
+/** 统一数据搬运描述（与后端 `tessera_core::transfer_spec` 对齐）。 */
+export type TransferFormat = "csv" | "xlsx";
+export type TransferWriteMode = "error" | "ignore" | "update" | "replace";
+
+export type TransferProducer =
+  | {
+      kind: "rows";
+      columns: string[];
+      rows: unknown[][];
+      label?: string | null;
+    }
+  | { kind: "table"; namespace: string | null; table: string }
+  | { kind: "csvFile"; path: string; delimiter: string; hasHeader: boolean };
+
+export type TransferConsumer =
+  | {
+      kind: "directory";
+      directory: string;
+      format: TransferFormat;
+      fileTemplate: string;
+    }
+  | { kind: "file"; path: string; format: TransferFormat }
+  | {
+      kind: "table";
+      connId: string;
+      namespace: string | null;
+      table: string;
+      mode: TransferWriteMode;
+    }
+  | {
+      kind: "tables";
+      connId: string;
+      namespace: string | null;
+      mode: TransferWriteMode;
+      dropTarget?: boolean;
+      clearTarget?: boolean;
+      ignoreErrors?: boolean;
+    };
+
+export type TransferCsvOptions = {
+  delimiter: string;
+  header: boolean;
+  bom: boolean;
+};
+
+export type TransferSpec = {
+  producers: TransferProducer[];
+  consumer: TransferConsumer;
+  maxRows?: number | null;
+  csv: TransferCsvOptions;
+};
+
+export type TransferFileResult = {
+  source: string;
+  path: string;
+  rows: number;
+  truncated: boolean;
+  error: string | null;
+};
+
+export type TransferExportOutcome = {
+  files: TransferFileResult[];
+  rows: number;
+  failed: number;
 };
 
 export type AvailableExtension = {
@@ -761,6 +855,8 @@ export type AvailableExtension = {
 /** 函数 / 存储过程目录里的一条。 */
 export type Routine = {
   name: string;
+  /** 驱动内唯一标识，取源码时原样传回。 */
+  key: string;
   kind: "function" | "procedure";
   /** 实现语言（`plpgsql` / `sql` …）。 */
   language: string;
@@ -786,6 +882,7 @@ export type RoutineSource = {
 
 /** routine 标签页要记住的对象。 */
 export type RoutineRef = {
+  key: string;
   oid: number;
   name: string;
   kind: "function" | "procedure";
@@ -881,7 +978,7 @@ export type TableModel = {
   partitions: TablePartition[];
 };
 
-/** 表分区（MySQL）。 */
+/** 表分区（MySQL information_schema / PostgreSQL pg_inherits）。 */
 export type TablePartition = {
   name: string;
   method: string | null;

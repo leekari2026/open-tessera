@@ -6,6 +6,7 @@ pub mod alter;
 pub mod driver;
 pub mod data_sync;
 pub mod debug;
+pub mod dependency;
 pub mod dump;
 pub mod error;
 pub mod exec;
@@ -30,6 +31,7 @@ pub mod session;
 pub mod store;
 pub mod tasks;
 pub mod transfer;
+pub mod transfer_spec;
 pub mod value;
 
 pub use alter::{

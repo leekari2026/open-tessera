@@ -1425,8 +1425,7 @@ pub fn search(
 
 /// 读一张表的完整结构模型（列 + 主键 + 索引 + 外键 + 检查 + 触发器）。
 #[hostshim::command(rename_all = "camelCase", async)]
-pub fn table_model(
-    state: State<'_, AppState>,
+pub fn table_model(    state: State<'_, AppState>,
     conn_id: String,
     namespace: Option<String>,
     table: String,
@@ -1449,6 +1448,56 @@ pub fn table_model(
     rx.recv_timeout(std::time::Duration::from_secs(30))
         .map_err(|_| String::from("读取表结构超时"))?
         .map(|model| *model)
+        .map_err(|e| e.to_string())
+}
+
+/// 对象依赖：使用（我依赖谁）/ 被使用（谁依赖我，DROP 时会被牵连）。
+#[hostshim::command(rename_all = "camelCase", async)]
+pub fn object_dependencies(
+    state: State<'_, AppState>,
+    conn_id: String,
+    namespace: Option<String>,
+    object: String,
+) -> Result<tessera_core::dependency::ObjectDependencies, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let sent = state.with_session(&conn_id, |session| {
+        session.handle.send(SessionCommand::ObjectDependencies {
+            namespace,
+            object,
+            reply: tx,
+        })
+    })?;
+    if !sent {
+        return Err(format!("连接已断开: {conn_id}"));
+    }
+    rx.recv_timeout(std::time::Duration::from_secs(30))
+        .map_err(|_| String::from("读取对象依赖超时：连接可能正在执行其他语句"))?
+        .map_err(|e| e.to_string())
+}
+
+/// 同步读取表的 DDL（信息窗格内联展示）。`ddl` 命令是通知式弹窗，不返回内容。
+#[hostshim::command(rename_all = "camelCase", async)]
+pub fn table_ddl(
+    state: State<'_, AppState>,
+    conn_id: String,
+    namespace: Option<String>,
+    table: String,
+) -> Result<String, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let sent = state.with_session(&conn_id, |session| {
+        session
+            .handle
+            .send(SessionCommand::TableDdl {
+                namespace,
+                table,
+                reply: tx,
+            })
+    })?;
+    if !sent {
+        return Err(format!("连接已断开: {conn_id}"));
+    }
+    rx.recv_timeout(std::time::Duration::from_secs(30))
+        .map_err(|_| String::from("读取 DDL 超时：连接可能正在执行其他语句"))?
         .map_err(|e| e.to_string())
 }
 
@@ -2309,6 +2358,20 @@ fn execute_task(state: &AppState, task: &ScheduledTask) -> Result<String, String
             std::fs::write(&file, sql).map_err(|e| format!("写备份文件失败: {e}"))?;
             Ok(format!("已备份到 {}", file.display()))
         }
+        tessera_core::TaskAction::Transfer { spec } => {
+            let outcome =
+                crate::transfer_export::run_file_export(state, &task.conn_id, spec)?;
+            if outcome.failed > 0 {
+                let errors = outcome
+                    .files
+                    .iter()
+                    .filter_map(|file| file.error.as_deref())
+                    .collect::<Vec<_>>()
+                    .join("；");
+                return Err(format!("{}（{errors}）", outcome.summary()));
+            }
+            Ok(outcome.summary())
+        }
     }
 }
 
@@ -2439,20 +2502,74 @@ pub fn transfer_tables(
     let mut source = registry.connect(&source_profile).map_err(|e| e.to_string())?;
     let mut target = registry.connect(&target_profile).map_err(|e| e.to_string())?;
 
+    // 统一入口：先构造 TransferSpec（Table* → Tables），再翻译到旧执行器。
+    let source_namespace = source_driver
+        .namespace_or_database(None, &source_profile.database)
+        .map(str::to_string);
+    let target_namespace = target_driver
+        .namespace_or_database(None, &target_profile.database)
+        .map(str::to_string);
+    let spec = tessera_core::transfer_spec::TransferSpec {
+        producers: tables
+            .iter()
+            .map(|table| tessera_core::transfer_spec::TransferProducer::Table {
+                namespace: source_namespace.clone(),
+                table: table.clone(),
+            })
+            .collect(),
+        consumer: tessera_core::transfer_spec::TransferConsumer::Tables {
+            conn_id: target_conn,
+            namespace: target_namespace,
+            mode: tessera_core::transfer_spec::TransferWriteMode::parse(
+                insert_strategy.as_deref().unwrap_or("error"),
+            ),
+            drop_target,
+            clear_target: clear_target.unwrap_or(false),
+            ignore_errors: ignore_errors.unwrap_or(false),
+        },
+        max_rows: None,
+        csv: tessera_core::transfer_spec::TransferCsvOptions::default(),
+    };
+    spec.validate()?;
+    let tables: Vec<String> = spec
+        .producers
+        .iter()
+        .filter_map(|producer| match producer {
+            tessera_core::transfer_spec::TransferProducer::Table { table, .. } => {
+                Some(table.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    let (target_namespace, mode, drop_target, clear_target, ignore_errors) =
+        match &spec.consumer {
+            tessera_core::transfer_spec::TransferConsumer::Tables {
+                namespace,
+                mode,
+                drop_target,
+                clear_target,
+                ignore_errors,
+                ..
+            } => (
+                namespace.clone(),
+                *mode,
+                *drop_target,
+                *clear_target,
+                *ignore_errors,
+            ),
+            _ => return Err(String::from("传输目标配置无效")),
+        };
+
     let options = tessera_core::TransferOptions {
         // 数据源与目标表的模式前缀：SQLite 的 database 是文件路径，不能当前缀。
-        source_namespace: source_driver
-            .namespace_or_database(None, &source_profile.database)
-            .map(str::to_string),
-        target_namespace: target_driver
-            .namespace_or_database(None, &target_profile.database)
-            .map(str::to_string),
+        source_namespace,
+        target_namespace,
         tables,
         drop_target,
         commit: true,
-        clear_target: clear_target.unwrap_or(false),
-        ignore_errors: ignore_errors.unwrap_or(false),
-        insert_strategy: insert_strategy.unwrap_or_else(|| String::from("error")),
+        clear_target,
+        ignore_errors,
+        insert_strategy: mode.as_str().to_string(),
     };
 
     let cancel = std::sync::atomic::AtomicBool::new(false);
@@ -2477,25 +2594,52 @@ pub fn transfer_tables(
 
 /// 把结果集写成 XLSX 文件。
 ///
-/// 行数据由前端传进来（它已经有分块缓存），后端只负责编码。
+/// 行数据由前端传进来（它已经有分块缓存）。这里构造一个统一的
+/// [`TransferSpec`]（Rows → File），写文件逻辑与多表导出一致。
 #[hostshim::command(rename_all = "camelCase", async)]
 pub fn export_xlsx(
+    state: State<'_, AppState>,
     path: String,
     sheet_name: String,
     columns: Vec<String>,
     rows: Vec<Vec<serde_json::Value>>,
 ) -> Result<(), String> {
+    use tessera_core::transfer_spec::{
+        TransferConsumer, TransferCsvOptions, TransferFormat, TransferProducer, TransferSpec,
+    };
     let values: Vec<Vec<tessera_core::Value>> = rows
         .iter()
         .map(|row| row.iter().map(json_to_value_lossy).collect())
         .collect();
-    let bytes = crate::xlsx::to_xlsx(&sheet_name, &columns, &values)?;
-    if let Some(dir) = std::path::Path::new(&path).parent() {
-        if !dir.as_os_str().is_empty() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("创建目录失败: {e}"))?;
-        }
+    let spec = TransferSpec {
+        producers: vec![TransferProducer::Rows {
+            columns,
+            rows: values,
+            label: Some(sheet_name),
+        }],
+        consumer: TransferConsumer::File {
+            path,
+            format: TransferFormat::Xlsx,
+        },
+        max_rows: None,
+        csv: TransferCsvOptions::default(),
+    };
+    let outcome = crate::transfer_export::run_file_export(state.inner(), "", &spec)?;
+    match outcome.files.into_iter().find(|file| file.error.is_some()) {
+        Some(file) => Err(file.error.unwrap_or_else(|| String::from("导出失败"))),
+        None => Ok(()),
     }
-    std::fs::write(&path, bytes).map_err(|e| format!("写入失败: {e}"))
+}
+
+/// 按统一 [`tessera_core::transfer_spec::TransferSpec`] 导出：
+/// 多张表 → 目录（每表一个 CSV / XLSX），或单个结果 → 单文件。
+#[hostshim::command(rename_all = "camelCase", async)]
+pub fn export_tables(
+    state: State<'_, AppState>,
+    conn_id: String,
+    spec: tessera_core::transfer_spec::TransferSpec,
+) -> Result<crate::transfer_export::TransferExportOutcome, String> {
+    crate::transfer_export::run_file_export(state.inner(), &conn_id, &spec)
 }
 
 /// JSON 值转回 `Value`。
@@ -2704,6 +2848,49 @@ pub fn import_csv_file(
     has_header: Option<bool>,
     strategy: Option<String>,
 ) -> Result<crate::import::CsvImportStats, String> {
+    // 统一入口：CSV 文件 → 表，先构造并校验 TransferSpec，再翻译到导入执行器。
+    let delimiter = delimiter.unwrap_or_else(|| String::from(","));
+    let has_header = has_header.unwrap_or(true);
+    let spec = tessera_core::transfer_spec::TransferSpec {
+        producers: vec![tessera_core::transfer_spec::TransferProducer::CsvFile {
+            path: path.clone(),
+            delimiter: delimiter.clone(),
+            has_header,
+        }],
+        consumer: tessera_core::transfer_spec::TransferConsumer::Table {
+            conn_id: conn_id.clone(),
+            namespace: namespace.clone(),
+            table: table.clone(),
+            mode: tessera_core::transfer_spec::TransferWriteMode::parse(
+                strategy.as_deref().unwrap_or("error"),
+            ),
+        },
+        max_rows: None,
+        csv: tessera_core::transfer_spec::TransferCsvOptions {
+            delimiter: delimiter.clone(),
+            header: has_header,
+            bom: false,
+        },
+    };
+    spec.validate()?;
+    let (path, delimiter, has_header) = match &spec.producers[0] {
+        tessera_core::transfer_spec::TransferProducer::CsvFile {
+            path,
+            delimiter,
+            has_header,
+        } => (path.clone(), delimiter.clone(), *has_header),
+        _ => return Err(String::from("导入来源配置无效")),
+    };
+    let (table, namespace, mode) = match &spec.consumer {
+        tessera_core::transfer_spec::TransferConsumer::Table {
+            table,
+            namespace,
+            mode,
+            ..
+        } => (table.clone(), namespace.clone(), *mode),
+        _ => return Err(String::from("导入目标配置无效")),
+    };
+
     let profile_id = state.with_session(&conn_id, |session| session.profile.id.clone())?;
     let profile = state.profile(&profile_id)?;
     let registry = tessera_drivers::default_registry();
@@ -2719,19 +2906,24 @@ pub fn import_csv_file(
         .map(|key| key.columns)
         .unwrap_or_default();
 
-    let strategy = match strategy.as_deref().unwrap_or("error") {
-        "ignore" => crate::import::ImportStrategy::Ignore,
-        "update" => crate::import::ImportStrategy::Update,
-        "replace" => crate::import::ImportStrategy::Replace,
-        _ => crate::import::ImportStrategy::Error,
+    let strategy = match mode {
+        tessera_core::transfer_spec::TransferWriteMode::Ignore => {
+            crate::import::ImportStrategy::Ignore
+        }
+        tessera_core::transfer_spec::TransferWriteMode::Update => {
+            crate::import::ImportStrategy::Update
+        }
+        tessera_core::transfer_spec::TransferWriteMode::Replace => {
+            crate::import::ImportStrategy::Replace
+        }
+        tessera_core::transfer_spec::TransferWriteMode::Error => {
+            crate::import::ImportStrategy::Error
+        }
     };
     let options = crate::import::CsvImportOptions {
         path,
-        delimiter: delimiter
-            .as_deref()
-            .and_then(|value| value.chars().next())
-            .unwrap_or(','),
-        has_header: has_header.unwrap_or(true),
+        delimiter: delimiter.chars().next().unwrap_or(','),
+        has_header,
         table,
         namespace,
         strategy,

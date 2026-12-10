@@ -21,7 +21,7 @@ export function RoutineList({ conn, tab, refreshKey, onOpenRoutine, onMenu }: Pr
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
-  const [selected, setSelected] = useState<number | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -56,7 +56,7 @@ export function RoutineList({ conn, tab, refreshKey, onOpenRoutine, onMenu }: Pr
   }, [routines, filter]);
 
   function menu(routine: Routine, x: number, y: number) {
-    setSelected(routine.oid);
+    setSelected(routine.key);
     const items: MenuItem[] = [
       {
         label: t("查看源码"),
@@ -109,11 +109,11 @@ export function RoutineList({ conn, tab, refreshKey, onOpenRoutine, onMenu }: Pr
           <tbody>
             {visible.map((routine) => (
               <tr
-                key={routine.oid}
-                className={selected === routine.oid ? "selected" : undefined}
+                key={routine.key}
+                className={selected === routine.key ? "selected" : undefined}
                 onClick={(event) => {
                   event.stopPropagation();
-                  setSelected(routine.oid);
+                  setSelected(routine.key);
                 }}
                 onDoubleClick={() => onOpenRoutine(conn, routine)}
                 onContextMenu={(event) => {

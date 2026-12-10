@@ -67,7 +67,7 @@ export function ServerObjectList({
       : objects;
   }, [objects, filter]);
 
-  const canDdl = kind === "event" || kind === "extension";
+  const canDdl = kind === "event" || kind === "extension" || kind === "type";
 
   async function dropExtension(object: ServerObject) {
     const ok = await confirmDialog(

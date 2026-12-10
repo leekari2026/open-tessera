@@ -145,6 +145,8 @@ import {
 import { insertStatements } from "./importSql";
 import { FindPanel } from "./components/FindPanel";
 import { ResultGrid, type IncomingReference } from "./components/ResultGrid";
+import { ObjectInfoPane } from "./components/ObjectInfoPane";
+import { MultiExportDialog } from "./components/MultiExportDialog";
 import { ExportDialog, type ExportRequest } from "./components/ExportDialog";
 import { ValueFilterDialog } from "./components/ValueFilterDialog";
 import { ChoiceDialog, type Choice } from "./components/ChoiceDialog";
@@ -563,6 +565,8 @@ export default function App() {
   const [incomingRefs, setIncomingRefs] = useState<IncomingReference[]>([]);
   /** 结果工具栏的「统计」面板是否展开。 */
   const [statsOpen, setStatsOpen] = useState(false);
+  /** 表数据页右侧的对象信息窗格（常规 / DDL / 使用 / 被使用）。 */
+  const [infoOpen, setInfoOpen] = useState(false);
   /** 取值选择器要看的列下标；null 表示关闭。 */
   const [valueFilter, setValueFilter] = useState<number | null>(null);
   /** 脚本出错、等待用户选择处理方式。 */
@@ -602,6 +606,11 @@ export default function App() {
     namespace: string | null;
     table?: string;
     graph: SchemaGraph | null;
+  } | null>(null);
+  /** 多表导出对话框：当前连接与库/模式。 */
+  const [multiExport, setMultiExport] = useState<{
+    conn: Conn;
+    namespace: string | null;
   } | null>(null);
   /** 正在等待执行计划结果的连接 → 该计划所属的库（用于双击节点打开表）。 */
   const explainPendingRef = useRef<Map<string, string | null>>(new Map());
@@ -1913,7 +1922,11 @@ export default function App() {
     async (conn: Conn, routine: Routine, namespace: string | null) => {
       if (!(await guardDirty())) return;
       const existing = modelRef.current.tabs.find(
-        (tab) => tab.kind === "routine" && tab.routine?.oid === routine.oid,
+        (tab) =>
+          tab.kind === "routine" &&
+          tab.connId === conn.id &&
+          (tab.namespace ?? null) === namespace &&
+          tab.routine?.key === routine.key,
       );
       if (existing) {
         dispatch({ type: "selectTab", id: existing.id });
@@ -1932,6 +1945,7 @@ export default function App() {
         activeResult: 0,
         namespace,
         routine: {
+          key: routine.key,
           oid: routine.oid,
           name: routine.name,
           kind: routine.kind,
@@ -4879,6 +4893,18 @@ function releaseTabResults(tab: Tab | undefined) {
               : (conn.namespaces[0] ?? null);
           void exportDatabase(conn, namespace, "all");
         }}
+        onExportTables={() => {
+          const conn = ribbonConn;
+          if (!conn || conn.status !== "connected") {
+            toast(t("请先打开一个连接"));
+            return;
+          }
+          const namespace =
+            activeTab?.connId === conn.id
+              ? (activeTab.namespace ?? null)
+              : (conn.namespaces[0] ?? null);
+          setMultiExport({ conn, namespace });
+        }}
         onSettings={() => {
           setSettingsTab(undefined);
           setSettingsOpen(true);
@@ -5227,6 +5253,13 @@ function releaseTabResults(tab: Tab | undefined) {
                     title={t("设计表结构（ALTER TABLE）")}
                   >
                     {t("设计表")}</button>
+                  <button
+                    className={`btn${infoOpen ? " active" : ""}`}
+                    onClick={() => setInfoOpen((open) => !open)}
+                    disabled={!connected || !activeTab.table}
+                    title={t("对象信息：常规 / DDL / 使用 / 被使用")}
+                  >
+                    {t("信息")}</button>
               <button
                 className="btn"
                 onClick={() => {
@@ -6036,6 +6069,16 @@ function releaseTabResults(tab: Tab | undefined) {
                 {t("条")}</label>
             </div>
           ) : null}
+
+          {activeTab?.kind === "table" && infoOpen && activeConn ? (
+            <ObjectInfoPane
+              conn={activeConn}
+              tab={activeTab}
+              drivers={model.drivers}
+              result={activeResult}
+              onClose={() => setInfoOpen(false)}
+            />
+          ) : null}
         </div>
           </>
         ) : model.profiles.length === 0 ? (
@@ -6599,6 +6642,15 @@ function releaseTabResults(tab: Tab | undefined) {
           tables={importTables}
           onImport={runImport}
           onClose={() => setImporter(null)}
+        />
+      ) : null}
+
+      {multiExport ? (
+        <MultiExportDialog
+          conn={multiExport.conn}
+          namespace={multiExport.namespace}
+          onClose={() => setMultiExport(null)}
+          onToast={toast}
         />
       ) : null}
 

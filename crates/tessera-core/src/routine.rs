@@ -23,6 +23,11 @@ impl RoutineKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoutineInfo {
     pub name: String,
+    /// 驱动内唯一标识，用于取源码。
+    ///
+    /// PostgreSQL 用 `oid` 的十进制串；MySQL 同一库里函数和过程是两个命名
+    /// 空间，用 `function:name` / `procedure:name`。
+    pub key: String,
     pub kind: RoutineKind,
     /// 实现语言（`plpgsql` / `sql` …）。只有 `plpgsql` 可以逐行调试。
     pub language: String,
@@ -31,7 +36,7 @@ pub struct RoutineInfo {
     /// 返回类型；存储过程没有。
     pub return_type: Option<String>,
     pub comment: Option<String>,
-    /// 服务器上的对象 id（PostgreSQL 的 `pg_proc.oid`）。
+    /// 服务器上的对象 id（PostgreSQL 的 `pg_proc.oid`）。MySQL 没有对应概念，为 0。
     pub oid: u64,
 }
 

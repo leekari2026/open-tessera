@@ -373,6 +373,10 @@ pub struct SchemaCapabilities {
     pub has_tablespaces: bool,
     /// 对象树有「扩展」分类 + 管理扩展对话框（PostgreSQL）。
     pub has_extensions: bool,
+    /// 对象树有「类型」分类（PostgreSQL 的 enum / domain / composite / range）。
+    pub has_types: bool,
+    /// 对象信息窗格能查看「使用 / 被使用」依赖（PostgreSQL 的 pg_depend）。
+    pub has_dependencies: bool,
     /// 库右键「查看主表」（SQLite 的 sqlite_master）。
     pub has_master_table: bool,
 }
@@ -399,6 +403,8 @@ impl SchemaCapabilities {
         has_events: false,
         has_tablespaces: false,
         has_extensions: false,
+        has_types: false,
+        has_dependencies: false,
         has_master_table: false,
     };
 
@@ -423,6 +429,8 @@ impl SchemaCapabilities {
         has_events: false,
         has_tablespaces: false,
         has_extensions: false,
+        has_types: false,
+        has_dependencies: false,
         has_master_table: false,
     };
 
@@ -447,6 +455,8 @@ impl SchemaCapabilities {
         has_events: false,
         has_tablespaces: false,
         has_extensions: false,
+        has_types: false,
+        has_dependencies: false,
         has_master_table: false,
     };
 }
@@ -859,10 +869,26 @@ pub trait Connection: Send {
     }
 
     /// 函数 / 存储过程的源码。不支持的驱动返回 Unsupported。
-    fn routine_source(&mut self, _oid: u64) -> Result<crate::routine::RoutineSource> {
+    ///
+    /// `key` 是 [`crate::routine::RoutineInfo::key`]；`namespace` 用于 MySQL
+    /// 这种需要库名限定 `SHOW CREATE` 的场景（会话未必 USE 了目标库）。
+    fn routine_source(
+        &mut self,
+        _namespace: Option<&str>,
+        _key: &str,
+    ) -> Result<crate::routine::RoutineSource> {
         Err(TesseraError::Unsupported(String::from(
             "该驱动不支持查看函数源码",
         )))
+    }
+
+    /// 对象依赖（谁依赖我 / 我依赖谁）。不支持的驱动返回空列表。
+    fn object_dependencies(
+        &mut self,
+        _namespace: Option<&str>,
+        _object: &str,
+    ) -> Result<crate::dependency::ObjectDependencies> {
+        Ok(crate::dependency::ObjectDependencies::default())
     }
 
     /// 打开一个调试会话：另开控制连接和目标连接，与当前会话互不干扰。

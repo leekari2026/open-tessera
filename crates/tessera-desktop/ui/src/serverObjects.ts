@@ -22,6 +22,8 @@ export function serverObjectColumns(kind: ServerObjectKind): string[] {
       return [t("类型"), t("状态"), t("文件大小")];
     case "extension":
       return [t("版本"), t("模式"), t("注释")];
+    case "type":
+      return [t("类别"), t("值"), t("注释")];
   }
 }
 
@@ -34,6 +36,8 @@ export function serverObjectLabel(kind: ServerObjectKind): string {
       return t("表空间");
     case "extension":
       return t("扩展");
+    case "type":
+      return t("类型");
   }
 }
 

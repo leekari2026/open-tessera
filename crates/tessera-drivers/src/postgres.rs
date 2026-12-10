@@ -125,6 +125,8 @@ impl Driver for PostgresDriver {
             debug_routines: true,
             maintenance_database: true,
             has_extensions: true,
+            has_types: true,
+            has_dependencies: true,
             ..SchemaCapabilities::SQL
         }
     }
@@ -687,34 +689,76 @@ impl Connection for PostgresConnection {
     /// 已安装扩展（Navicat 数据库右键「管理扩展」的右列表，手册 p68）。
     fn server_objects_in(
         &mut self,
-        _namespace: Option<&str>,
+        namespace: Option<&str>,
         kind: tessera_core::server_object::ServerObjectKind,
     ) -> Result<Vec<tessera_core::server_object::ServerObject>> {
         use tessera_core::server_object::{ServerObject, ServerObjectKind};
-        if kind != ServerObjectKind::Extension {
-            return Ok(Vec::new());
+        match kind {
+            ServerObjectKind::Extension => {
+                let rows = self
+                    .client
+                    .query(
+                        "SELECT e.extname, e.extversion, n.nspname, \
+                         COALESCE(d.description, '') \
+                         FROM pg_extension e \
+                         JOIN pg_namespace n ON n.oid = e.extnamespace \
+                         LEFT JOIN pg_description d \
+                           ON d.objoid = e.oid AND d.classoid = 'pg_extension'::regclass \
+                         ORDER BY e.extname",
+                        &[],
+                    )
+                    .map_err(|e| TesseraError::Sql(e.to_string()))?;
+                Ok(rows
+                    .iter()
+                    .map(|row| ServerObject {
+                        name: row.get(0),
+                        kind,
+                        fields: vec![row.get(1), row.get(2), row.get(3)],
+                    })
+                    .collect())
+            }
+            ServerObjectKind::Type => {
+                // 只列用户自定义类型；表的行类型（typtype='c' 且 relkind='r'）
+                // 不属于「类型」分类，用 pg_class.relkind 排除。
+                let rows = self
+                    .client
+                    .query(
+                        "SELECT t.typname, \
+                                CASE t.typtype WHEN 'e' THEN 'ENUM' WHEN 'd' THEN 'DOMAIN' \
+                                     WHEN 'c' THEN 'COMPOSITE' WHEN 'r' THEN 'RANGE' END, \
+                                COALESCE(CASE t.typtype \
+                                  WHEN 'e' THEN (SELECT string_agg(e.enumlabel, ', ' ORDER BY e.enumsortorder) \
+                                                 FROM pg_enum e WHERE e.enumtypid = t.oid) \
+                                  WHEN 'd' THEN format_type(t.typbasetype, t.typtypmod) \
+                                  WHEN 'c' THEN (SELECT string_agg(a.attname || ' ' || format_type(a.atttypid, a.atttypmod), ', ' ORDER BY a.attnum) \
+                                                 FROM pg_attribute a WHERE a.attrelid = t.typrelid \
+                                                   AND a.attnum > 0 AND NOT a.attisdropped) \
+                                  WHEN 'r' THEN (SELECT format_type(r.rngsubtype, NULL) \
+                                                 FROM pg_range r WHERE r.rngtypid = t.oid) \
+                                END, ''), \
+                                COALESCE(obj_description(t.oid, 'pg_type'), '') \
+                         FROM pg_type t \
+                         JOIN pg_namespace n ON n.oid = t.typnamespace \
+                         WHERE n.nspname = COALESCE($1::text, current_schema()) \
+                           AND t.typtype IN ('e', 'd', 'c', 'r') \
+                           AND (t.typtype <> 'c' OR EXISTS ( \
+                                 SELECT 1 FROM pg_class c \
+                                 WHERE c.oid = t.typrelid AND c.relkind = 'c')) \
+                         ORDER BY t.typname",
+                        &[&namespace],
+                    )
+                    .map_err(|e| TesseraError::Sql(e.to_string()))?;
+                Ok(rows
+                    .iter()
+                    .map(|row| ServerObject {
+                        name: row.get(0),
+                        kind,
+                        fields: vec![row.get(1), row.get(2), row.get(3)],
+                    })
+                    .collect())
+            }
+            _ => Ok(Vec::new()),
         }
-        let rows = self
-            .client
-            .query(
-                "SELECT e.extname, e.extversion, n.nspname, \
-                 COALESCE(d.description, '') \
-                 FROM pg_extension e \
-                 JOIN pg_namespace n ON n.oid = e.extnamespace \
-                 LEFT JOIN pg_description d \
-                   ON d.objoid = e.oid AND d.classoid = 'pg_extension'::regclass \
-                 ORDER BY e.extname",
-                &[],
-            )
-            .map_err(|e| TesseraError::Sql(e.to_string()))?;
-        Ok(rows
-            .iter()
-            .map(|row| ServerObject {
-                name: row.get(0),
-                kind,
-                fields: vec![row.get(1), row.get(2), row.get(3)],
-            })
-            .collect())
     }
 
     /// 可安装扩展清单（管理扩展对话框的左列表）。
@@ -740,38 +784,158 @@ impl Connection for PostgresConnection {
             .collect())
     }
 
-    /// 扩展的定义语句：PG 13+ 用 pg_get_extensiondef，老版本退回 CREATE 原文。
+    /// 扩展 / 自定义类型的定义语句：PG 13+ 用 pg_get_extensiondef，老版本退回 CREATE 原文。
     fn server_object_ddl(
         &mut self,
-        _namespace: Option<&str>,
+        namespace: Option<&str>,
         kind: tessera_core::server_object::ServerObjectKind,
         name: &str,
     ) -> Result<String> {
         use tessera_core::server_object::ServerObjectKind;
-        if kind != ServerObjectKind::Extension {
-            return Err(TesseraError::Unsupported(String::from(
-                "PostgreSQL 只有扩展能查看定义语句",
-            )));
+        match kind {
+            ServerObjectKind::Extension => {
+                let rows = self
+                    .client
+                    .query(
+                        &format!(
+                            "SELECT CASE \
+                               WHEN to_regprocedure('pg_catalog.pg_get_extensiondef(oid)') IS NOT NULL \
+                               THEN pg_catalog.pg_get_extensiondef(e.oid) \
+                               ELSE 'CREATE EXTENSION ' || quote_ident(e.extname) || ';' \
+                             END \
+                             FROM pg_extension e WHERE e.extname = {}",
+                            pg_literal(name)
+                        ),
+                        &[],
+                    )
+                    .map_err(|e| TesseraError::Sql(e.to_string()))?;
+                let row = rows
+                    .first()
+                    .ok_or_else(|| TesseraError::Sql(format!("扩展不存在: {name}")))?;
+                Ok(row.get(0))
+            }
+            ServerObjectKind::Type => {
+                let rows = self
+                    .client
+                    .query(
+                        "SELECT t.oid::int8, t.typtype::text, n.nspname, \
+                                format_type(t.typbasetype, t.typtypmod), t.typnotnull, \
+                                COALESCE(pg_get_expr(t.typdefaultbin, t.oid), ''), \
+                                t.typrelid::int8 \
+                         FROM pg_type t \
+                         JOIN pg_namespace n ON n.oid = t.typnamespace \
+                         WHERE t.typname = $1 \
+                           AND n.nspname = COALESCE($2::text, current_schema())",
+                        &[&name, &namespace],
+                    )
+                    .map_err(|e| TesseraError::Sql(e.to_string()))?;
+                let row = rows
+                    .first()
+                    .ok_or_else(|| TesseraError::Sql(format!("类型不存在: {name}")))?;
+                let oid: i64 = row.get(0);
+                let typtype: String = row.get(1);
+                let schema: String = row.get(2);
+                let qualified = format!("{}.{}", quote_pg(&schema), quote_pg(name));
+                let quote_literal = |text: &str| format!("'{}'", text.replace('\'', "''"));
+                match typtype.as_str() {
+                    "e" => {
+                        let labels = self
+                            .client
+                            .query(
+                                "SELECT enumlabel FROM pg_enum WHERE enumtypid = $1::bigint::oid \
+                                 ORDER BY enumsortorder",
+                                &[&oid],
+                            )
+                            .map_err(|e| TesseraError::Sql(e.to_string()))?;
+                        let list = labels
+                            .iter()
+                            .map(|label| quote_literal(&label.get::<_, String>(0)))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        Ok(format!("CREATE TYPE {qualified} AS ENUM ({list});"))
+                    }
+                    "d" => {
+                        let base: String = row.get(3);
+                        let mut ddl = format!("CREATE DOMAIN {qualified} AS {base}");
+                        let default: String = row.get(5);
+                        if !default.is_empty() {
+                            ddl.push_str(&format!(" DEFAULT {default}"));
+                        }
+                        if row.get::<_, bool>(4) {
+                            ddl.push_str(" NOT NULL");
+                        }
+                        let checks = self
+                            .client
+                            .query(
+                                "SELECT conname, pg_get_constraintdef(oid, true) \
+                                 FROM pg_constraint \
+                                 WHERE contypid = $1::bigint::oid AND contype = 'c' \
+                                 ORDER BY conname",
+                                &[&oid],
+                            )
+                            .map_err(|e| TesseraError::Sql(e.to_string()))?;
+                        for check in checks {
+                            ddl.push_str(&format!(
+                                " CONSTRAINT {} {}",
+                                quote_pg(&check.get::<_, String>(0)),
+                                check.get::<_, String>(1)
+                            ));
+                        }
+                        ddl.push(';');
+                        Ok(ddl)
+                    }
+                    "c" => {
+                        let relid: i64 = row.get(6);
+                        let attrs = self
+                            .client
+                            .query(
+                                "SELECT attname, format_type(atttypid, atttypmod) \
+                                 FROM pg_attribute \
+                                 WHERE attrelid = $1::bigint::oid AND attnum > 0 \
+                                   AND NOT attisdropped \
+                                 ORDER BY attnum",
+                                &[&relid],
+                            )
+                            .map_err(|e| TesseraError::Sql(e.to_string()))?;
+                        let list = attrs
+                            .iter()
+                            .map(|attr| {
+                                format!(
+                                    "{} {}",
+                                    quote_pg(&attr.get::<_, String>(0)),
+                                    attr.get::<_, String>(1)
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        Ok(format!("CREATE TYPE {qualified} AS ({list});"))
+                    }
+                    "r" => {
+                        let ranges = self
+                            .client
+                            .query(
+                                "SELECT format_type(rngsubtype, NULL) FROM pg_range \
+                                 WHERE rngtypid = $1::bigint::oid",
+                                &[&oid],
+                            )
+                            .map_err(|e| TesseraError::Sql(e.to_string()))?;
+                        let subtype: String = ranges
+                            .first()
+                            .map(|range| range.get(0))
+                            .ok_or_else(|| TesseraError::Sql(format!("区间类型缺少定义: {name}")))?;
+                        Ok(format!(
+                            "CREATE TYPE {qualified} AS RANGE (subtype = {subtype});"
+                        ))
+                    }
+                    _ => Err(TesseraError::Unsupported(format!(
+                        "不支持生成类型 {name} 的定义语句"
+                    ))),
+                }
+            }
+            _ => Err(TesseraError::Unsupported(String::from(
+                "PostgreSQL 只有扩展和自定义类型能查看定义语句",
+            ))),
         }
-        let rows = self
-            .client
-            .query(
-                &format!(
-                    "SELECT CASE \
-                       WHEN to_regprocedure('pg_catalog.pg_get_extensiondef(oid)') IS NOT NULL \
-                       THEN pg_catalog.pg_get_extensiondef(e.oid) \
-                       ELSE 'CREATE EXTENSION ' || quote_ident(e.extname) || ';' \
-                     END \
-                     FROM pg_extension e WHERE e.extname = {}",
-                    pg_literal(name)
-                ),
-                &[],
-            )
-            .map_err(|e| TesseraError::Sql(e.to_string()))?;
-        let row = rows
-            .first()
-            .ok_or_else(|| TesseraError::Sql(format!("扩展不存在: {name}")))?;
-        Ok(row.get(0))
     }
 
     fn table_ddl(&mut self, namespace: Option<&str>, table: &str) -> Result<String> {
@@ -1247,8 +1411,10 @@ impl Connection for PostgresConnection {
             .iter()
             .map(|row| {
                 let kind: String = row.get(1);
+                let oid = row.get::<_, i64>(6).max(0) as u64;
                 RoutineInfo {
                     name: row.get(0),
+                    key: oid.to_string(),
                     kind: if kind == "p" {
                         RoutineKind::Procedure
                     } else {
@@ -1258,19 +1424,27 @@ impl Connection for PostgresConnection {
                     arguments: row.get::<_, Option<String>>(3).unwrap_or_default(),
                     return_type: row.get(4),
                     comment: row.get::<_, Option<String>>(5).filter(|c| !c.is_empty()),
-                    oid: row.get::<_, i64>(6).max(0) as u64,
+                    oid,
                 }
             })
             .collect())
     }
 
     /// 函数 / 存储过程的完整定义和正文。行号换算在这里做完，前端直接用。
-    fn routine_source(&mut self, oid: u64) -> Result<RoutineSource> {
+    fn routine_source(
+        &mut self,
+        _namespace: Option<&str>,
+        key: &str,
+    ) -> Result<RoutineSource> {
+        let oid: i64 = key
+            .trim()
+            .parse()
+            .map_err(|_| TesseraError::Sql(format!("无效的函数标识: {key}")))?;
         let rows = self
             .client
             .query(
                 "SELECT pg_get_functiondef(p.oid), p.prosrc FROM pg_proc p WHERE p.oid = $1::bigint::oid",
-                &[&(oid as i64)],
+                &[&oid],
             )
             .map_err(|e| TesseraError::Sql(e.to_string()))?;
         let row = rows
@@ -1284,6 +1458,162 @@ impl Connection for PostgresConnection {
             body,
             body_line_offset,
         })
+    }
+
+    /// 对象依赖：`pg_depend` + `pg_identify_object` 双向查询。
+    ///
+    /// 视图/规则对表的依赖记在 `pg_rewrite` 上，所以「被使用」一侧要把
+    /// 依赖方是规则的行解析回它所属的视图，否则用户只会看到 `_RETURN`。
+    fn object_dependencies(
+        &mut self,
+        namespace: Option<&str>,
+        object: &str,
+    ) -> Result<tessera_core::dependency::ObjectDependencies> {
+        use tessera_core::dependency::{ObjectDependencies, ObjectDependency};
+
+        let exists = self
+            .client
+            .query(
+                "SELECT 1 FROM pg_class c \
+                 JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE c.relname = $1 AND n.nspname = COALESCE($2::text, current_schema())",
+                &[&object, &namespace],
+            )
+            .map_err(|e| TesseraError::Sql(e.to_string()))?;
+        if exists.is_empty() {
+            return Err(TesseraError::Sql(format!("未找到对象: {object}")));
+        }
+
+        // 当前对象依赖别人：列类型、默认值、约束、触发器和视图规则都算。
+        let uses_rows = self
+            .client
+            .query(
+                "WITH target AS ( \
+                   SELECT c.oid AS relid, COALESCE(t.oid, 0) AS typid \
+                   FROM pg_class c \
+                   JOIN pg_namespace n ON n.oid = c.relnamespace \
+                   LEFT JOIN pg_type t ON t.typrelid = c.oid \
+                   WHERE c.relname = $1 AND n.nspname = COALESCE($2::text, current_schema()) \
+                 ), owned AS ( \
+                   SELECT 'pg_class'::regclass AS classid, relid AS objid FROM target \
+                   UNION ALL SELECT 'pg_type'::regclass, typid FROM target WHERE typid <> 0 \
+                   UNION ALL SELECT 'pg_attrdef'::regclass, a.oid \
+                     FROM pg_attrdef a JOIN target ON a.adrelid = target.relid \
+                   UNION ALL SELECT 'pg_constraint'::regclass, c.oid \
+                     FROM pg_constraint c JOIN target ON c.conrelid = target.relid \
+                   UNION ALL SELECT 'pg_trigger'::regclass, t.oid \
+                     FROM pg_trigger t JOIN target \
+                       ON t.tgrelid = target.relid AND NOT t.tgisinternal \
+                   UNION ALL SELECT 'pg_rewrite'::regclass, r.oid \
+                     FROM pg_rewrite r JOIN target ON r.ev_class = target.relid \
+                 ) \
+                 SELECT i.object_type, i.schema, i.name, i.identity, d.deptype::text, \
+                        COALESCE( \
+                          CASE WHEN d.classid = 'pg_class'::regclass AND d.objsubid > 0 \
+                               THEN (SELECT a.attname FROM pg_attribute a \
+                                     WHERE a.attrelid = d.objid AND a.attnum = d.objsubid) \
+                          END, \
+                          CASE WHEN d.refclassid = 'pg_class'::regclass AND d.refobjsubid > 0 \
+                               THEN (SELECT a.attname FROM pg_attribute a \
+                                     WHERE a.attrelid = d.refobjid AND a.attnum = d.refobjsubid) \
+                          END \
+                        ) \
+                 FROM pg_depend d \
+                 JOIN owned o ON o.classid = d.classid AND o.objid = d.objid \
+                 LEFT JOIN pg_index ix \
+                   ON d.refclassid = 'pg_class'::regclass AND ix.indexrelid = d.refobjid \
+                 LEFT JOIN pg_type rt \
+                   ON d.refclassid = 'pg_type'::regclass AND rt.oid = d.refobjid \
+                 LEFT JOIN pg_class rc \
+                   ON rt.typrelid <> 0 AND rc.oid = rt.typrelid \
+                  AND rc.relkind IN ('r', 'p', 'v', 'm', 'f') \
+                 CROSS JOIN LATERAL pg_identify_object( \
+                   CASE WHEN d.refclassid = 'pg_class'::regclass OR rc.oid IS NOT NULL \
+                        THEN 'pg_class'::regclass ELSE d.refclassid END, \
+                   CASE WHEN d.refclassid = 'pg_class'::regclass AND ix.indrelid IS NOT NULL \
+                        THEN ix.indrelid \
+                        WHEN d.refclassid = 'pg_class'::regclass THEN d.refobjid \
+                        WHEN rc.oid IS NOT NULL THEN rc.oid \
+                        ELSE d.refobjid END, \
+                   CASE WHEN d.refclassid = 'pg_class'::regclass OR rc.oid IS NOT NULL \
+                        THEN 0 ELSE d.refobjsubid END \
+                 ) AS i(object_type, schema, name, identity) \
+                 WHERE d.deptype IN ('n', 'a', 'i') \
+                   AND NOT (d.refclassid = 'pg_class'::regclass \
+                            AND d.refobjid = (SELECT relid FROM target)) \
+                   AND NOT (d.refclassid = 'pg_type'::regclass \
+                            AND d.refobjid = (SELECT typid FROM target)) \
+                   AND d.refclassid <> 'pg_namespace'::regclass \
+                 ORDER BY i.object_type, i.schema, i.name",
+                &[&object, &namespace],
+            )
+            .map_err(|e| TesseraError::Sql(e.to_string()))?;
+
+        // 谁依赖当前对象：视图规则解析回视图；索引只是表的附属物，不列。
+        let used_by_rows = self
+            .client
+            .query(
+                "WITH target AS ( \
+                   SELECT c.oid AS relid, COALESCE(t.oid, 0) AS typid \
+                   FROM pg_class c \
+                   JOIN pg_namespace n ON n.oid = c.relnamespace \
+                   LEFT JOIN pg_type t ON t.typrelid = c.oid \
+                   WHERE c.relname = $1 AND n.nspname = COALESCE($2::text, current_schema()) \
+                 ), refs AS ( \
+                   SELECT 'pg_class'::regclass AS refclassid, relid AS refobjid FROM target \
+                   UNION ALL SELECT 'pg_type'::regclass, typid FROM target WHERE typid <> 0 \
+                 ) \
+                 SELECT DISTINCT i.object_type, i.schema, i.name, i.identity, d.deptype::text \
+                 FROM pg_depend d \
+                 JOIN refs r ON r.refclassid = d.refclassid AND r.refobjid = d.refobjid \
+                 CROSS JOIN target \
+                 LEFT JOIN pg_rewrite rw \
+                   ON d.classid = 'pg_rewrite'::regclass AND rw.oid = d.objid \
+                 CROSS JOIN LATERAL pg_identify_object( \
+                   CASE WHEN rw.oid IS NOT NULL THEN 'pg_class'::regclass ELSE d.classid END, \
+                   CASE WHEN rw.oid IS NOT NULL THEN rw.ev_class ELSE d.objid END, \
+                   0 \
+                 ) AS i(object_type, schema, name, identity) \
+                 WHERE d.deptype IN ('n', 'a', 'i') \
+                   AND d.classid NOT IN ('pg_type'::regclass, 'pg_attrdef'::regclass) \
+                   AND NOT (rw.oid IS NOT NULL AND rw.ev_class = target.relid) \
+                   AND NOT (d.classid = 'pg_constraint'::regclass \
+                            AND EXISTS (SELECT 1 FROM pg_constraint c \
+                                        WHERE c.oid = d.objid \
+                                          AND c.conrelid = target.relid)) \
+                   AND i.object_type NOT IN ('index', 'sequence', 'toast table') \
+                 ORDER BY i.object_type, i.schema, i.name",
+                &[&object, &namespace],
+            )
+            .map_err(|e| TesseraError::Sql(e.to_string()))?;
+
+        let to_dependency = |row: &Row, detail: Option<String>| {
+            let schema: Option<String> = row.get(1);
+            let identity: String = row.get::<_, Option<String>>(3).unwrap_or_default();
+            let name = row
+                .get::<_, Option<String>>(2)
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| dependency_name(&identity, schema.as_deref()));
+            ObjectDependency {
+                kind: row.get(0),
+                schema,
+                name,
+                identity,
+                dependency_type: row.get(4),
+                detail: detail.filter(|text| !text.is_empty()),
+            }
+        };
+
+        let mut deps = ObjectDependencies::default();
+        for row in &uses_rows {
+            let dep = to_dependency(row, row.get::<_, Option<String>>(5));
+            push_dependency(&mut deps.uses, dep);
+        }
+        for row in &used_by_rows {
+            let dep = to_dependency(row, None);
+            push_dependency(&mut deps.used_by, dep);
+        }
+        Ok(deps)
     }
 
     /// 调试会话另开三条连接（控制、目标、管理），与当前会话互不干扰。
@@ -1626,6 +1956,38 @@ impl Connection for PostgresConnection {
             .ok()
             .and_then(|rows| rows.first().and_then(|row| row.get::<_, Option<String>>(0)));
 
+        // 分区：pg_inherits 的父表就是当前表，子表用 relispartition 区分。
+        // 分区键与策略在父表的 pg_partitioned_table 上，子表只存边界。
+        let mut partitions = Vec::new();
+        if let Ok(rows) = self.client.query(
+            "SELECT c.relname, \
+                    CASE pt.partstrat WHEN 'r' THEN 'RANGE' WHEN 'l' THEN 'LIST' \
+                         WHEN 'h' THEN 'HASH' ELSE NULL END, \
+                    pg_get_expr(c.relpartbound, c.oid), \
+                    GREATEST(c.reltuples, 0::real)::bigint, \
+                    pg_total_relation_size(c.oid) \
+             FROM pg_inherits i \
+             JOIN pg_class c ON c.oid = i.inhrelid \
+             JOIN pg_class p ON p.oid = i.inhparent \
+             JOIN pg_namespace pn ON pn.oid = p.relnamespace \
+             LEFT JOIN pg_partitioned_table pt ON pt.partrelid = i.inhparent \
+             WHERE p.relname = $1 AND ($2::text IS NULL OR pn.nspname = $2) \
+               AND c.relispartition \
+             ORDER BY c.relname",
+            &[&table, &namespace],
+        ) {
+            partitions = rows
+                .iter()
+                .map(|row| tessera_core::Partition {
+                    name: row.get(0),
+                    method: row.get(1),
+                    expression: row.get(2),
+                    rows: Some(row.get::<_, i64>(3).max(0) as u64),
+                    data_bytes: Some(row.get::<_, i64>(4).max(0) as u64),
+                })
+                .collect();
+        }
+
         Ok(tessera_core::TableModel {
             name: table.to_string(),
             namespace: namespace.map(str::to_string),
@@ -1659,7 +2021,7 @@ impl Connection for PostgresConnection {
             checks: Vec::new(),
             triggers,
             options: tessera_core::TableOptions::default(),
-            partitions: Vec::new(),
+            partitions,
         })
     }
 
@@ -1880,6 +2242,40 @@ fn pg_role(grantee: &str) -> String {
     }
 }
 
+/// `pg_identify_object` 对函数 / 约束的 `name` 为空，用 identity 兜底：
+/// 函数是 `public.order_count()`，约束是 `orders_user_id_fkey on public.orders`。
+fn dependency_name(identity: &str, schema: Option<&str>) -> String {
+    if let Some(schema) = schema {
+        if let Some(rest) = identity.strip_prefix(&format!("{schema}.")) {
+            return rest.to_string();
+        }
+    }
+    if let Some((name, _)) = identity.split_once(" on ") {
+        return name.trim_matches('"').to_string();
+    }
+    identity.to_string()
+}
+
+/// 同一目标可能从列和索引两条路径出现；保留一条，合并列名细节。
+fn push_dependency(
+    list: &mut Vec<tessera_core::dependency::ObjectDependency>,
+    dep: tessera_core::dependency::ObjectDependency,
+) {
+    if let Some(existing) = list.iter_mut().find(|item| {
+        item.kind == dep.kind
+            && item.schema == dep.schema
+            && item.name == dep.name
+            && item.identity == dep.identity
+            && item.dependency_type == dep.dependency_type
+    }) {
+        if existing.detail.is_none() {
+            existing.detail = dep.detail;
+        }
+    } else {
+        list.push(dep);
+    }
+}
+
 /// 单引号字符串字面量里转义单引号。
 fn pg_literal(text: &str) -> String {
     text.replace('\'', "''")
@@ -2025,3 +2421,24 @@ mod alter_tests {
 }
 
 
+
+#[cfg(test)]
+mod dependency_tests {
+    use super::dependency_name;
+
+    #[test]
+    fn function_identity_fills_name() {
+        assert_eq!(
+            dependency_name("public.order_count()", Some("public")),
+            "order_count()"
+        );
+    }
+
+    #[test]
+    fn constraint_identity_fills_name() {
+        assert_eq!(
+            dependency_name("orders_user_id_fkey on public.orders", Some("public")),
+            "orders_user_id_fkey"
+        );
+    }
+}

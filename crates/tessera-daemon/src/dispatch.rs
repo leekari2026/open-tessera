@@ -272,6 +272,22 @@ struct ArgsTableModel {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct ArgsObjectDependencies {
+    conn_id: String,
+    namespace: Option<String>,
+    object: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ArgsTableDdl {
+    conn_id: String,
+    namespace: Option<String>,
+    table: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ArgsCollectionInfo {
     conn_id: String,
     namespace: Option<String>,
@@ -555,6 +571,13 @@ struct ArgsExportXlsx {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct ArgsExportTables {
+    conn_id: String,
+    spec: tessera_core::transfer_spec::TransferSpec,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ArgsSaveTextFile {
     path: String,
     contents: String,
@@ -768,7 +791,8 @@ struct ArgsRoutines {
 #[serde(rename_all = "camelCase")]
 struct ArgsRoutineSource {
     conn_id: String,
-    oid: u64,
+    namespace: Option<String>,
+    key: String,
 }
 
 #[derive(Deserialize)]
@@ -965,6 +989,14 @@ pub fn dispatch(state: &Arc<AppState>, sink: &Sink, method: &str, params: Value)
             let args: ArgsTableModel = args_from(params)?;
             value_of(tessera_service::commands::table_model(shim::State::new(state.as_ref()), args.conn_id, args.namespace, args.table)?)
         }
+        "object_dependencies" => {
+            let args: ArgsObjectDependencies = args_from(params)?;
+            value_of(tessera_service::commands::object_dependencies(shim::State::new(state.as_ref()), args.conn_id, args.namespace, args.object)?)
+        }
+        "table_ddl" => {
+            let args: ArgsTableDdl = args_from(params)?;
+            value_of(tessera_service::commands::table_ddl(shim::State::new(state.as_ref()), args.conn_id, args.namespace, args.table)?)
+        }
         "collection_info" => {
             let args: ArgsCollectionInfo = args_from(params)?;
             value_of(tessera_service::commands::collection_info(shim::State::new(state.as_ref()), args.conn_id, args.namespace, args.collection)?)
@@ -1117,7 +1149,11 @@ pub fn dispatch(state: &Arc<AppState>, sink: &Sink, method: &str, params: Value)
         }
         "export_xlsx" => {
             let args: ArgsExportXlsx = args_from(params)?;
-            value_of(tessera_service::commands::export_xlsx(args.path, args.sheet_name, args.columns, args.rows)?)
+            value_of(tessera_service::commands::export_xlsx(shim::State::new(state.as_ref()), args.path, args.sheet_name, args.columns, args.rows)?)
+        }
+        "export_tables" => {
+            let args: ArgsExportTables = args_from(params)?;
+            value_of(tessera_service::commands::export_tables(shim::State::new(state.as_ref()), args.conn_id, args.spec)?)
         }
         "save_text_file" => {
             let args: ArgsSaveTextFile = args_from(params)?;
@@ -1244,7 +1280,12 @@ pub fn dispatch(state: &Arc<AppState>, sink: &Sink, method: &str, params: Value)
         }
         "routine_source" => {
             let args: ArgsRoutineSource = args_from(params)?;
-            value_of(tessera_service::debug::routine_source(shim::State::new(state.as_ref()), args.conn_id, args.oid)?)
+            value_of(tessera_service::debug::routine_source(
+                shim::State::new(state.as_ref()),
+                args.conn_id,
+                args.namespace,
+                args.key,
+            )?)
         }
         "debug_start" => {
             let args: ArgsDebugStart = args_from(params)?;

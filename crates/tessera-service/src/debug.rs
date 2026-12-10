@@ -38,6 +38,8 @@ const START_TIMEOUT: Duration = Duration::from_secs(30);
 #[serde(rename_all = "camelCase")]
 pub struct RoutineDto {
     pub name: String,
+    /// 驱动内唯一标识，取源码时原样传回。
+    pub key: String,
     /// `function` / `procedure`。
     pub kind: &'static str,
     /// 实现语言（`plpgsql` / `sql` …）。
@@ -56,6 +58,7 @@ impl From<&RoutineInfo> for RoutineDto {
     fn from(routine: &RoutineInfo) -> Self {
         Self {
             name: routine.name.clone(),
+            key: routine.key.clone(),
             kind: routine.kind.as_str(),
             language: routine.language.clone(),
             arguments: routine.arguments.clone(),
@@ -124,15 +127,20 @@ pub fn routines(
 pub fn routine_source(
     state: State<'_, AppState>,
     conn_id: String,
-    oid: u64,
+    namespace: Option<String>,
+    key: String,
 ) -> Result<RoutineSourceDto, String> {
     #[cfg(debug_assertions)]
     if simulator_enabled() {
-        return Ok(RoutineSourceDto::from(&simulated_source(oid)));
+        return Ok(RoutineSourceDto::from(&simulated_source(&key)));
     }
     let (tx, rx) = channel();
     let sent = state.with_session(&conn_id, |session| {
-        session.handle.send(SessionCommand::RoutineSource { oid, reply: tx })
+        session.handle.send(SessionCommand::RoutineSource {
+            namespace,
+            key,
+            reply: tx,
+        })
     })?;
     if !sent {
         return Err(format!("连接已断开: {conn_id}"));
@@ -594,6 +602,7 @@ END;
 fn simulated_routines() -> Vec<RoutineDto> {
     vec![RoutineDto::from(&RoutineInfo {
         name: String::from("order_total"),
+        key: String::from("42"),
         kind: RoutineKind::Function,
         language: String::from("plpgsql"),
         arguments: String::from("order_id bigint"),
@@ -604,7 +613,7 @@ fn simulated_routines() -> Vec<RoutineDto> {
 }
 
 #[cfg(debug_assertions)]
-fn simulated_source(_oid: u64) -> RoutineSource {
+fn simulated_source(_key: &str) -> RoutineSource {
     let ddl = tessera_core::routine::normalize_newlines(SAMPLE_DDL);
     let body = String::from(SAMPLE_BODY);
     let offset = tessera_core::body_line_offset(&ddl, &body);
@@ -761,7 +770,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     fn simulated_source_points_at_the_body_lines() {
-        let source = simulated_source(42);
+        let source = simulated_source("42");
         // 头部占四行（CREATE / RETURNS / LANGUAGE / AS），正文从第五行开始。
         assert_eq!(source.body_line_offset, 4);
         assert_eq!(source.ddl.lines().nth(4).unwrap().trim_end(), "DECLARE");

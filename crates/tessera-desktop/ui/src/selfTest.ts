@@ -87,7 +87,19 @@ import {
   extensionDropSql,
   extensionInstallSql,
   serverObjectColumns,
+  serverObjectLabel,
 } from "./serverObjects";
+import {
+  dependencyDisplayName,
+  dependencyKindLabel,
+  dependencyRows,
+  dependencyTypeLabel,
+} from "./dependencyView";
+import {
+  buildTableExportSpec,
+  DEFAULT_EXPORT_TEMPLATE,
+  transferSummary,
+} from "./transferPlan";
 import { formatSize, formatRows, statTitle } from "./stats";
 import { aiReducer, discardTail, type AiAssistantMessage, type AiState } from "./aiStore";
 import { parseInline, parseMarkdown } from "./markdown";
@@ -3104,6 +3116,41 @@ eq(
   serverObjectColumns("extension").length,
   3,
 );
+eq(
+  "长尾对象: 类型列头",
+  serverObjectColumns("type").length,
+  3,
+);
+eq("长尾对象: 类型分类名", serverObjectLabel("type"), "类型");
+eq("依赖: 表类型标签", dependencyKindLabel("table"), "表");
+eq("依赖: 未知类型保留原文", dependencyKindLabel("composite type"), "composite type");
+eq("依赖: 自动依赖标签", dependencyTypeLabel("a"), "自动");
+eq("依赖: 显示名带模式", dependencyDisplayName({
+  kind: "table",
+  schema: "public",
+  name: "orders",
+  identity: "public.orders",
+  dependencyType: "n",
+  detail: null,
+}), "public.orders");
+eq("依赖: 空数据取空列表", dependencyRows(null, "usedBy").length, 0);
+const exportSpec = buildTableExportSpec({
+  tables: ["orders", "users"],
+  namespace: "shop",
+  directory: "D:/out",
+  format: "csv",
+  fileTemplate: "",
+  maxRows: 0,
+  csv: { delimiter: ",", header: true, bom: true },
+});
+eq("导出计划: producer 数量", exportSpec.producers.length, 2);
+eq(
+  "导出计划: 空模板回退",
+  exportSpec.consumer.kind === "directory" ? exportSpec.consumer.fileTemplate : "",
+  DEFAULT_EXPORT_TEMPLATE,
+);
+eq("导出计划: 0 行上限视为默认", exportSpec.maxRows, null);
+eq("导出计划: 摘要", transferSummary(exportSpec), "导出 2 张表到 D:/out (CSV)");
 eq(
   "管理扩展: 安装语句带模式",
   extensionInstallSql("citext", { schema: "public" }),

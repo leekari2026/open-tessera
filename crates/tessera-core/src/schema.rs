@@ -36,7 +36,8 @@ pub struct TableModel {
     pub triggers: Vec<Trigger>,
     #[serde(default)]
     pub options: TableOptions,
-    /// 分区（MySQL `information_schema.partitions`）；未分区时为空。
+    /// 分区（MySQL `information_schema.partitions` / PostgreSQL `pg_inherits`）；
+    /// 未分区时为空。
     #[serde(default)]
     pub partitions: Vec<Partition>,
 }

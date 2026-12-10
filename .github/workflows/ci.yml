@@ -115,3 +115,6 @@ jobs:
         run: |
           cargo build -p tessera-daemon
           node tests/smoke.mjs
+
+      - name: 后台 UI 冒烟（信息窗格 / 多表导出 / 导出任务）
+        run: node tests/ui-smoke.mjs

@@ -163,6 +163,13 @@ pub enum SessionCommand {
         namespace: Option<String>,
         reply: Sender<crate::error::Result<QueryResult>>,
     },
+    /// 导出用查询：切换库 / 模式后按指定行数上限同步返回结果。
+    ExportQuery {
+        sql: String,
+        namespace: Option<String>,
+        max_rows: usize,
+        reply: Sender<crate::error::Result<QueryResult>>,
+    },
     /// AI 助手代用户执行的查询：只允许只读语句，最多返回 [`READ_ONLY_MAX_ROWS`] 行。
     ///
     /// 会话线程内把关（见 [`crate::readonly::read_only_violation`]），不信任调用方。
@@ -183,8 +190,21 @@ pub enum SessionCommand {
     },
     /// 函数 / 存储过程的源码。
     RoutineSource {
-        oid: u64,
+        namespace: Option<String>,
+        key: String,
         reply: Sender<crate::error::Result<crate::routine::RoutineSource>>,
+    },
+    /// 对象依赖（使用 / 被使用）。
+    ObjectDependencies {
+        namespace: Option<String>,
+        object: String,
+        reply: Sender<crate::error::Result<crate::dependency::ObjectDependencies>>,
+    },
+    /// 表的 DDL（同步返回，信息窗格内联展示；`Ddl` 是弹窗用的通知式命令）。
+    TableDdl {
+        namespace: Option<String>,
+        table: String,
+        reply: Sender<crate::error::Result<String>>,
     },
     /// 长尾服务器对象目录（事件 / 表空间 / 扩展）。
     ServerObjects {
@@ -1252,8 +1272,26 @@ fn run_session<F>(
             SessionCommand::Routines { namespace, reply } => {
                 let _ = reply.send(connection.routines_in(namespace.as_deref()));
             }
-            SessionCommand::RoutineSource { oid, reply } => {
-                let _ = reply.send(connection.routine_source(oid));
+            SessionCommand::RoutineSource {
+                namespace,
+                key,
+                reply,
+            } => {
+                let _ = reply.send(connection.routine_source(namespace.as_deref(), &key));
+            }
+            SessionCommand::ObjectDependencies {
+                namespace,
+                object,
+                reply,
+            } => {
+                let _ = reply.send(connection.object_dependencies(namespace.as_deref(), &object));
+            }
+            SessionCommand::TableDdl {
+                namespace,
+                table,
+                reply,
+            } => {
+                let _ = reply.send(connection.table_ddl(namespace.as_deref(), &table));
             }
             SessionCommand::ServerObjects {
                 namespace,
@@ -1304,6 +1342,30 @@ fn run_session<F>(
                 };
                 if result.is_ok() {
                     // 切库成功才记：失败时连接仍在原来的库上。
+                    context.namespace = namespace;
+                }
+                let _ = reply.send(result);
+            }
+
+            SessionCommand::ExportQuery {
+                sql,
+                namespace,
+                max_rows,
+                reply,
+            } => {
+                // 导出只允许读语句；写语句在只读连接上拒绝。
+                let result = if read_only && is_write_statement(&sql) {
+                    Err(crate::error::TesseraError::Unsupported(
+                        "只读模式下不能执行这条语句".to_string(),
+                    ))
+                } else {
+                    connection
+                        .use_namespace(namespace.as_deref())
+                        .and_then(|()| {
+                            connection.query_with(&sql, QueryOptions { max_rows })
+                        })
+                };
+                if result.is_ok() {
                     context.namespace = namespace;
                 }
                 let _ = reply.send(result);
@@ -2740,6 +2802,7 @@ mod tests {
             Ok(match namespace {
                 Some(_) => vec![crate::routine::RoutineInfo {
                     name: String::from("total"),
+                    key: String::from("42"),
                     kind: crate::routine::RoutineKind::Function,
                     language: String::from("plpgsql"),
                     arguments: String::from("a integer"),
@@ -2750,9 +2813,13 @@ mod tests {
                 None => Vec::new(),
             })
         }
-        fn routine_source(&mut self, oid: u64) -> Result<crate::routine::RoutineSource> {
+        fn routine_source(
+            &mut self,
+            _namespace: Option<&str>,
+            key: &str,
+        ) -> Result<crate::routine::RoutineSource> {
             Ok(crate::routine::RoutineSource {
-                ddl: format!("CREATE FUNCTION f{oid}()\n RETURNS integer\n LANGUAGE plpgsql\nAS $f$\nBEGIN\n  RETURN 1;\nEND;\n$f$"),
+                ddl: format!("CREATE FUNCTION f{key}()\n RETURNS integer\n LANGUAGE plpgsql\nAS $f$\nBEGIN\n  RETURN 1;\nEND;\n$f$"),
                 body: String::from("BEGIN\n  RETURN 1;\nEND;\n"),
                 body_line_offset: 4,
             })
@@ -2834,7 +2901,11 @@ mod tests {
         assert_eq!((routines[0].name.as_str(), routines[0].oid), ("total", 42));
 
         let (tx, rx) = mpsc::channel();
-        handle.send(SessionCommand::RoutineSource { oid: 42, reply: tx });
+        handle.send(SessionCommand::RoutineSource {
+            namespace: None,
+            key: String::from("42"),
+            reply: tx,
+        });
         let source = rx
             .recv_timeout(Duration::from_secs(5))
             .expect("应当收到回复")

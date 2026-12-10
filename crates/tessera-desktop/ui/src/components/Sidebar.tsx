@@ -797,6 +797,22 @@ export function Sidebar({
                                   <span>{t("扩展")}</span>
                                 </div>
                               ) : null}
+                              {caps.hasTypes ? (
+                                <div
+                                  className="tree-cat"
+                                  onClick={() => {
+                                    onSelectNamespace(conn, namespace);
+                                    onOpenServerObjects(conn, namespace, "type");
+                                  }}
+                                  onDoubleClick={() =>
+                                    onOpenServerObjects(conn, namespace, "type")
+                                  }
+                                >
+                                  <span className="cat-gutter" />
+                                  <Icon name="model" size={13} className="cat-icon" />
+                                  <span>{t("类型")}</span>
+                                </div>
+                              ) : null}
                                 </>
                               )}
                                 </>

@@ -1072,7 +1072,7 @@ function PartitionPage({ partitions }: { partitions: TablePartition[] }) {
           </table>
         )}
         <div className="designer-note">
-          {t("分区来自 information_schema；分区数据仍按整表浏览。")}
+          {t("分区来自系统目录；分区数据仍按整表浏览。")}
         </div>
       </div>
     </div>

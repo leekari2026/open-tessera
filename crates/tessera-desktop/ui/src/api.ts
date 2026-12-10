@@ -7,6 +7,7 @@ import type {
   ExplainOptions,
   MemoryBudget,
   NavicatImportResult,
+  ObjectDependencies,
   Profile,
   ProfileInput,
   Routine,
@@ -82,6 +83,9 @@ export const api = {
     rows: import("./types").Cell[][],
   ) =>
     invoke<void>("export_xlsx", { path, sheetName, columns, rows }),
+  /** 按统一 TransferSpec 导出：多表 → 目录，或单结果 → 单文件。 */
+  exportTables: (connId: string, spec: import("./types").TransferSpec) =>
+    invoke<import("./types").TransferExportOutcome>("export_tables", { connId, spec }),
 
   /** 读一张表的完整结构模型。 */
   /** 新建表（生成 CREATE TABLE 并执行）。 */
@@ -96,6 +100,15 @@ export const api = {
       namespace,
       table,
     }),
+  /** 对象依赖：使用 / 被使用（PostgreSQL pg_depend）。 */
+  objectDependencies: (
+    connId: string,
+    namespace: string | null,
+    object: string,
+  ) => invoke<ObjectDependencies>("object_dependencies", { connId, namespace, object }),
+  /** 同步读取表的 DDL（信息窗格内联展示）。 */
+  tableDdl: (connId: string, namespace: string | null, table: string) =>
+    invoke<string>("table_ddl", { connId, namespace, table }),
 
   /** 读无模式集合的概要：文档数、大小与索引。 */
   collectionInfo: (
@@ -417,8 +430,8 @@ export const api = {
   ) => invoke<string>("server_object_ddl", { connId, namespace, kind, name }),
   availableExtensions: (connId: string) =>
     invoke<AvailableExtension[]>("available_extensions", { connId }),
-  routineSource: (connId: string, oid: number) =>
-    invoke<RoutineSource>("routine_source", { connId, oid }),
+  routineSource: (connId: string, namespace: string | null, key: string) =>
+    invoke<RoutineSource>("routine_source", { connId, namespace, key }),
   /**
    * 开始调试，停在第一个断点处后返回。之后的单步、断点、结束都通过
    * `debug://event` 事件回传。

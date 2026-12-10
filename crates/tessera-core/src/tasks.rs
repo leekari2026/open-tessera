@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 /// 任务类型。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 // 变体本身已按 kind 标签区分；字段名要与前端一致（`logResult`），
 // 同时兼容旧版存盘文件里的 `log_result`。
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -29,6 +29,10 @@ pub enum TaskAction {
         /// 是否把结果写进日志。
         #[serde(alias = "log_result")]
         log_result: bool,
+    },
+    /// 按统一的 TransferSpec 导出文件（多表 → 目录 / 单文件）。
+    Transfer {
+        spec: crate::transfer_spec::TransferSpec,
     },
 }
 

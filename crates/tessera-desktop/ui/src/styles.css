@@ -1185,6 +1185,7 @@ select {
 /* ---------- Results ---------- */
 
 .result-pane {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -8014,4 +8015,275 @@ div.ai-step,
 
 .ext-schema {
   width: 180px;
+}
+
+/* ---- 对象信息窗格（表数据页右侧） ---- */
+.object-info-pane {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 340px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid var(--line);
+  background: var(--panel-2);
+  box-shadow: -10px 0 24px rgba(28, 25, 20, 0.12);
+}
+
+.object-info-head {
+  flex: none;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.object-info-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.object-info-subject {
+  flex: none;
+  padding: 6px 12px;
+  color: var(--ink-muted);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.object-info-tabs {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.object-info-tab {
+  border: none;
+  background: none;
+  padding: 6px 8px;
+  font-size: 12px;
+  color: var(--ink-muted);
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+}
+
+.object-info-tab:hover {
+  color: var(--ink);
+}
+
+.object-info-tab.active {
+  color: var(--ink);
+  border-bottom-color: var(--accent);
+}
+
+.object-info-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 12px;
+}
+
+.object-info-list {
+  display: grid;
+  grid-template-columns: 76px 1fr;
+  gap: 6px 10px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.object-info-list dt {
+  color: var(--ink-muted);
+}
+
+.object-info-list dd {
+  margin: 0;
+  word-break: break-all;
+}
+
+.object-info-note {
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.object-info-error {
+  color: var(--danger);
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+.object-info-ddl {
+  height: 100%;
+  min-height: 220px;
+}
+
+.object-info-ddl .cm-editor {
+  height: 100%;
+}
+
+.object-info-deps {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.object-info-deps th {
+  position: sticky;
+  top: 0;
+  padding: 4px 6px;
+  text-align: left;
+  font-weight: 500;
+  color: var(--ink-muted);
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.object-info-deps td {
+  padding: 4px 6px;
+  vertical-align: top;
+  word-break: break-all;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.object-info-deps tbody tr:hover {
+  background: var(--hover);
+}
+
+/* ---- 多表导出 ---- */
+.export-dialog {
+  max-width: 920px;
+  width: 920px;
+}
+
+.export-body {
+  display: flex;
+  gap: 14px;
+  padding: 12px;
+  min-height: 0;
+}
+
+.export-tables {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.export-tables-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+
+.export-filter {
+  margin-left: auto;
+  width: 180px;
+}
+
+.export-table-list {
+  max-height: 340px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px;
+  background: var(--panel);
+}
+
+.export-table-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.export-table-row:hover {
+  background: var(--hover);
+}
+
+.export-table-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.export-table-kind {
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.export-options {
+  width: 340px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.export-path {
+  display: flex;
+  gap: 6px;
+}
+
+.export-path input {
+  flex: 1;
+  min-width: 0;
+}
+
+.export-delimiter {
+  width: 48px;
+}
+
+.export-result {
+  max-height: 180px;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+
+.export-result-row {
+  display: flex;
+  gap: 8px;
+  padding: 2px 0;
+  font-size: 12px;
+}
+
+.export-result-row.failed {
+  color: var(--danger);
+}
+
+.export-result-name {
+  width: 90px;
+  flex: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.export-result-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.export-result-rows {
+  flex: none;
+  color: var(--ink-muted);
 }
