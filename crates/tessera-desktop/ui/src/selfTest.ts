@@ -6,6 +6,7 @@
  */
 
 import { invokeErrorMessage } from "./platform/core";
+import { buildShortcutGroups, editMenuItems, inputEditCommand } from "./editKeys";
 import { dialectOf, outlineOf, splitStatements, statementAtCursor } from "./sqlLint";
 import {
   parseClickHousePlan,
@@ -3426,6 +3427,42 @@ eq(
 );
 eq("bridge: 字符串原样返回", invokeErrorMessage("未知方法: x"), "未知方法: x");
 eq("bridge: 非 Error 值转成字符串", invokeErrorMessage(42), "42");
+
+// 按操作系统区分的编辑键位：mac 的 ⌘ 编辑键由页面自行执行，
+// 菜单 / 快捷键对话框的提示用 ⌘ / ⌥ / ⌃ 符号，其他平台保持 Ctrl 文案。
+eq("editKeys: ⌘Z 撤销", inputEditCommand("z", false), "undo");
+eq("editKeys: ⌘⇧Z 重做", inputEditCommand("z", true), "redo");
+eq("editKeys: ⌘Y 重做", inputEditCommand("Y", false), "redo");
+eq("editKeys: ⌘X 剪切", inputEditCommand("x", false), "cut");
+eq("editKeys: ⌘C 复制", inputEditCommand("c", false), "copy");
+eq("editKeys: ⌘V 粘贴", inputEditCommand("v", false), "paste");
+eq("editKeys: ⌘A 全选", inputEditCommand("a", false), "selectAll");
+eq("editKeys: 非编辑键不接管", inputEditCommand("s", false), null);
+
+const macEditItems = editMenuItems(true, () => {});
+const winEditItems = editMenuItems(false, () => {});
+eq("editKeys: mac 撤销标签", macEditItems[0].label, "撤销 · ⌘Z");
+eq("editKeys: mac 重做标签", macEditItems[1].label, "重做 · ⌘⇧Z");
+eq("editKeys: win 撤销标签", winEditItems[0].label, "撤销 · Ctrl+Z");
+eq("editKeys: win 重做标签", winEditItems[1].label, "重做 · Ctrl+Y");
+eq(
+  "editKeys: 动作 id 两平台一致",
+  macEditItems.map((item) => item.action ?? "|"),
+  winEditItems.map((item) => item.action ?? "|"),
+);
+eq("editKeys: 编辑菜单项数", macEditItems.length, 8);
+
+const macGroups = buildShortcutGroups(true);
+const winGroups = buildShortcutGroups(false);
+eq("editKeys: mac 执行提示", macGroups[0].items[0][0], "⌘Enter / F5");
+eq("editKeys: win 执行提示", winGroups[0].items[0][0], "Ctrl+Enter / F5");
+eq("editKeys: mac 新建查询是 ⌃Q（⌘Q 留给退出）", macGroups[2].items[0][0], "⌃Q");
+eq("editKeys: mac 补全是 ⌃Space（⌘Space 被 Spotlight 占用）", macGroups[0].items[6][0], "⌃Space");
+eq(
+  "editKeys: 分组结构两平台一致",
+  macGroups.map((group) => group.items.length),
+  winGroups.map((group) => group.items.length),
+);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {

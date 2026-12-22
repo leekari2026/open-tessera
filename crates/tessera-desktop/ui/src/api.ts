@@ -324,9 +324,12 @@ export const api = {
    */
   groupQuery: (connId: string, sql: string, namespace: string | null) =>
     invoke<import("./types").ResultSet>("group_query", { connId, sql, namespace }),
-  /** 导出 SQL：结果由 `dumpDone` 事件回传。 */
-  dumpSqlFile: (connId: string, input: DumpInput) =>
-    invoke<void>("dump_sql_file", { connId, input }),
+  /**
+   * 导出 SQL：后端直接把脚本流式写入 `path`，内容不进前端。
+   * 完成后由 `dumpDone` 事件回传路径与统计。
+   */
+  dumpSqlFile: (connId: string, path: string, input: DumpInput) =>
+    invoke<void>("dump_sql_file", { connId, path, input }),
   /**
    * 运行 SQL 文件：后端直接读盘执行，内容不进前端。
    *

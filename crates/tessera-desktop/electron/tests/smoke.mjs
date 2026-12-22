@@ -157,13 +157,18 @@ try {
   await page.waitForSelector(".choice-body", { state: "detached", timeout: 5_000 });
   expect((await windowCount()) === 1, "取消后窗口仍然打开");
 
-  // 选择「放弃修改」后才真正关闭，应用随之退出。
+  // 选择「放弃修改」后才真正关闭窗口。
   const exited = new Promise((resolve) => app.process().once("exit", resolve));
   await app.evaluate(({ BrowserWindow }) => {
     BrowserWindow.getAllWindows()[0].close();
   });
   await page.waitForSelector(".choice-body", { timeout: 5_000 });
   await page.getByRole("button", { name: /^(放弃修改|Discard Changes)$/ }).click();
+  if (process.platform === "darwin") {
+    // macOS 关完窗口应用常驻（dock 里还在），不会自己退出；
+    // 退出走 app.quit()，同样经过 before-quit 的 daemon 收尾。
+    await app.evaluate(({ app }) => app.quit());
+  }
   await exited;
 
   const state = JSON.parse(fs.readFileSync(path.join(dataDir, "window.json"), "utf8"));

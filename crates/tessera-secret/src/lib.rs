@@ -95,7 +95,9 @@ pub fn xor_obfuscate(input: &str) -> String {
 pub fn xor_deobfuscate(input: &str) -> String {
     let bytes: Vec<u8> = input
         .as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .filter_map(|pair| {
             std::str::from_utf8(pair)
                 .ok()

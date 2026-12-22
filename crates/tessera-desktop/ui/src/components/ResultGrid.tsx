@@ -9,6 +9,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from "react";
+import { isMacPlatform } from "../platform/app";
 import type {
   Cell,
   CellValue,
@@ -1053,11 +1054,8 @@ export function ResultGrid({
   }
 
   /** 粘贴制表符分隔的文本：从当前单元格开始填充，只读列跳过，末尾自动补行。 */
-  function pasteFromClipboard(event: ReactClipboardEvent) {
-    if (!editable) return;
-    const text = event.clipboardData.getData("text/plain");
-    if (!text) return;
-    event.preventDefault();
+  function pasteText(text: string) {
+    if (!editable || !text) return;
     const lines = text.replace(/\r\n?/g, "\n").split("\n");
     while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
     if (lines.length === 0) return;
@@ -1087,6 +1085,15 @@ export function ResultGrid({
       });
     });
     scroller.current?.focus();
+  }
+
+  /** Windows / Linux 的原生 paste 事件入口；macOS 走 onGridKeyDown 的 ⌘V。 */
+  function pasteFromClipboard(event: ReactClipboardEvent) {
+    if (!editable) return;
+    const text = event.clipboardData.getData("text/plain");
+    if (!text) return;
+    event.preventDefault();
+    pasteText(text);
   }
 
   function deleteRows(rows: number[]) {
@@ -1718,6 +1725,16 @@ export function ResultGrid({
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "c") {
       event.preventDefault();
       copySelection();
+      return;
+    }
+    if (event.metaKey && isMacPlatform() && event.key.toLowerCase() === "v") {
+      // macOS 没有原生 Edit 菜单，⌘V 不会触发 paste 事件，读剪贴板自行填充。
+      // Windows / Linux 仍走原生 onPaste，避免双重粘贴。
+      event.preventDefault();
+      void navigator.clipboard
+        .readText()
+        .then((text) => pasteText(text))
+        .catch(() => {});
       return;
     }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {

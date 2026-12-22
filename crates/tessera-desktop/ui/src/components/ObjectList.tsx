@@ -318,6 +318,9 @@ export function ObjectList({
   // 键盘：Ctrl+A 全选、Ctrl+C 复制、Ctrl+V 粘贴成表、上下键移动。
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      // 已被网格 / 编辑器等消费掉的键不再接管，否则网格里 ⌘C 复制的
+      // 内容会被这里的复制表名覆盖，⌘V 也会误触发「粘贴成表」。
+      if (event.defaultPrevented) return;
       // 焦点在输入框（搜索框）里时不接管，否则 Ctrl+A 会选不到输入框里的文字。
       const target = event.target as HTMLElement | null;
       if (

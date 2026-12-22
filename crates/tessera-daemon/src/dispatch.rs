@@ -664,6 +664,7 @@ struct ArgsRunSqlFile {
 #[serde(rename_all = "camelCase")]
 struct ArgsDumpSqlFile {
     conn_id: String,
+    path: String,
     input: DumpInput,
 }
 
@@ -1236,7 +1237,7 @@ pub fn dispatch(state: &Arc<AppState>, sink: &Sink, method: &str, params: Value)
         }
         "dump_sql_file" => {
             let args: ArgsDumpSqlFile = args_from(params)?;
-            value_of(tessera_service::commands::dump_sql_file(shim::State::new(state.as_ref()), args.conn_id, args.input)?)
+            value_of(tessera_service::commands::dump_sql_file(shim::State::new(state.as_ref()), args.conn_id, args.path, args.input)?)
         }
         "create_namespace" => {
             let args: ArgsCreateNamespace = args_from(params)?;

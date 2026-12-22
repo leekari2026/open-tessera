@@ -6,11 +6,12 @@ use crate::driver::{
     ColumnInfo, DriverRegistry, QueryOptions, QueryResult, ServerLock, ServerSession, TableAlter,
     TableCatalog, TableInfo,
 };
-use crate::dump::{dump_sql, DumpOptions};
+use crate::dump::{dump_sql_to, DumpOptions};
 use crate::exec::{CommitType, ErrorChoice, ErrorHandling, ExecOptions, ScriptProcessor};
 use crate::result_store::{estimate_result, ResultStore};
 use crate::profile::ConnectionProfile;
 use crate::script::{run_script, ScriptOptions, ScriptStats};
+use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -267,11 +268,14 @@ pub enum SessionCommand {
         table: String,
         alter: TableAlter,
     },
-    /// 导出 SQL：把结构 + 数据渲染成脚本回传（对应「转储 SQL 文件」）。
+    /// 导出 SQL：把结构 + 数据渲染成脚本，由会话线程直接流式写入 `path`
+    /// （对应「转储 SQL 文件」）。脚本不经过前端——整份经 IPC 搬运会把
+    /// 主进程 / 渲染进程的 V8 堆撑爆，大库直接闪退。
     Dump {
         options: DumpOptions,
+        path: String,
         /// 计划任务用的同步回执：结果同时仍以事件发给前端（手动导出靠它）。
-        reply: Option<Sender<crate::error::Result<(String, crate::dump::DumpStats)>>>,
+        reply: Option<Sender<crate::error::Result<crate::dump::DumpStats>>>,
     },
     /// 运行 SQL 文件：从磁盘流式读取并逐条执行（对应 `NICON_EXECUTESQLFILE`）。
     ///
@@ -393,11 +397,13 @@ pub enum SessionEvent {
     AlterFailed {
         message: String,
     },
-    /// 转储完成：脚本 + 统计。
+    /// 转储完成：脚本已由会话线程写盘，这里只带路径与统计。
     DumpDone {
-        sql: String,
+        path: String,
         tables: usize,
         rows: usize,
+        /// 超过单表行数上限、只导出了部分数据的表；前端要提示。
+        truncated_tables: Vec<String>,
     },
     DumpFailed {
         message: String,
@@ -1506,39 +1512,63 @@ fn run_session<F>(
                     }
                 }
             }
-            SessionCommand::Dump { options, reply } => {
+            SessionCommand::Dump {
+                options,
+                path,
+                reply,
+            } => {
                 // 转储走会话线程，避免与查询抢同一连接。
                 // 进度事件可能很密集（每张表两次），这里按「阶段 + 表数 + 行数」去重，
                 // 只在真正推进时才发，避免把事件队列刷爆。
                 let mut last_sent: Option<(crate::dump::DumpPhase, usize, usize)> = None;
-                let result = dump_sql(connection.as_mut(), driver, &options, |progress| {
-                    let key = (progress.phase, progress.tables_done, progress.rows_done);
-                    if last_sent == Some(key) {
-                        return;
-                    }
-                    last_sent = Some(key);
-                    let _ = event_tx.send(SessionEvent::DumpProgress {
-                        tables_done: progress.tables_done,
-                        tables_total: progress.tables_total,
-                        rows_done: progress.rows_done,
-                        current: progress.current.clone(),
-                        phase: match progress.phase {
-                            crate::dump::DumpPhase::ReadingCatalog => "readingCatalog",
-                            crate::dump::DumpPhase::WritingTables => "writingTables",
-                            crate::dump::DumpPhase::Finishing => "finishing",
+                // 脚本直接流式写盘：整份经事件回传再落盘会在 V8 里驻留多份
+                // 副本，大库把主进程撑爆（实测「导出 SQL 闪退」就是这个原因）。
+                let result = (|| -> crate::error::Result<crate::dump::DumpStats> {
+                    if let Some(parent) = std::path::Path::new(&path).parent() {
+                        if !parent.as_os_str().is_empty() {
+                            std::fs::create_dir_all(parent)?;
                         }
-                        .to_string(),
-                    });
-                });
+                    }
+                    let file = std::fs::File::create(&path)?;
+                    let mut writer = std::io::BufWriter::new(file);
+                    let stats = dump_sql_to(
+                        connection.as_mut(),
+                        driver,
+                        &options,
+                        &mut writer,
+                        |progress| {
+                            let key = (progress.phase, progress.tables_done, progress.rows_done);
+                            if last_sent == Some(key) {
+                                return;
+                            }
+                            last_sent = Some(key);
+                            let _ = event_tx.send(SessionEvent::DumpProgress {
+                                tables_done: progress.tables_done,
+                                tables_total: progress.tables_total,
+                                rows_done: progress.rows_done,
+                                current: progress.current.clone(),
+                                phase: match progress.phase {
+                                    crate::dump::DumpPhase::ReadingCatalog => "readingCatalog",
+                                    crate::dump::DumpPhase::WritingTables => "writingTables",
+                                    crate::dump::DumpPhase::Finishing => "finishing",
+                                }
+                                .to_string(),
+                            });
+                        },
+                    )?;
+                    writer.flush()?;
+                    Ok(stats)
+                })();
                 match result {
-                    Ok((sql, stats)) => {
+                    Ok(stats) => {
                         let _ = event_tx.send(SessionEvent::DumpDone {
-                            sql: sql.clone(),
+                            path: path.clone(),
                             tables: stats.tables,
                             rows: stats.rows,
+                            truncated_tables: stats.truncated_tables.clone(),
                         });
                         if let Some(reply) = reply {
-                            let _ = reply.send(Ok((sql, stats)));
+                            let _ = reply.send(Ok(stats));
                         }
                     }
                     Err(err) => {
@@ -2249,7 +2279,7 @@ mod tests {
         fn connect(&self, profile: &ConnectionProfile) -> Result<Box<dyn Connection>> {
             let left = self
                 .remaining_failures
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
                     n.checked_sub(1)
                 });
             if left.is_ok() {

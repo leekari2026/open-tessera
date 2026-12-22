@@ -639,7 +639,14 @@ export type SessionEvent =
   | { type: "sessionKilled"; id: string }
   | { type: "alterDone"; statements: number }
   | { type: "alterFailed"; message: string }
-  | { type: "dumpDone"; sql: string; tables: number; rows: number }
+  | {
+      type: "dumpDone";
+      /** 脚本已由后端写盘，这里只带路径与统计。 */
+      path: string;
+      tables: number;
+      rows: number;
+      truncatedTables: string[];
+    }
   | { type: "dumpFailed"; message: string }
   | {
       type: "dumpProgress";

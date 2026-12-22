@@ -1,4 +1,5 @@
 import type { MenuItem } from "./components/ContextMenu";
+import type { InputEditCommand } from "./editKeys";
 import { t } from "./i18n";
 
 /**
@@ -64,56 +65,86 @@ export function isTextField(
   return !target.disabled && !target.readOnly && !nonText.has(target.type);
 }
 
+/**
+ * 对输入框执行一次编辑命令：右键菜单与 macOS 的 ⌘ 编辑键共用。
+ *
+ * macOS 的系统菜单不注册编辑加速键，输入框里的 ⌘Z / ⌘X / ⌘C / ⌘V / ⌘A
+ * 没有原生 Edit 菜单可依赖，由 App 的按键监听调到这里。
+ * 撤销 / 重做走控件自己的编辑栈（execCommand 会触发 input 事件，
+ * React 受控组件照常同步）；其余与右键菜单同一套实现。
+ */
+export function runTextFieldCommand(
+  field: HTMLInputElement | HTMLTextAreaElement,
+  command: InputEditCommand,
+): void {
+  const { start, end, selected } = selectionOf(field);
+  switch (command) {
+    case "undo":
+      document.execCommand("undo");
+      return;
+    case "redo":
+      document.execCommand("redo");
+      return;
+    case "cut":
+      if (!selected) return;
+      void writeClipboard(selected).then(() => {
+        setFieldValue(
+          field,
+          field.value.slice(0, start) + field.value.slice(end),
+        );
+        field.setSelectionRange(start, start);
+      });
+      return;
+    case "copy":
+      if (selected) void writeClipboard(selected);
+      return;
+    case "paste":
+      void navigator.clipboard
+        .readText()
+        .then((text) => {
+          if (!text) return;
+          setFieldValue(
+            field,
+            field.value.slice(0, start) + text + field.value.slice(end),
+          );
+          field.setSelectionRange(start + text.length, start + text.length);
+        })
+        .catch(() => {
+          /* 剪贴板不可用时静默。 */
+        });
+      return;
+    case "selectAll":
+      field.focus();
+      field.select();
+      return;
+  }
+}
+
 export function textFieldMenuItems(
   field: HTMLInputElement | HTMLTextAreaElement,
 ): MenuItem[] {
-  const { start, end, selected } = selectionOf(field);
+  const { start, end } = selectionOf(field);
   const hasSelection = start !== end;
 
   return [
     {
       label: t("剪切"),
       disabled: !hasSelection,
-      onClick: () => {
-        void writeClipboard(selected).then(() => {
-          setFieldValue(
-            field,
-            field.value.slice(0, start) + field.value.slice(end),
-          );
-          field.setSelectionRange(start, start);
-        });
-      },
+      onClick: () => runTextFieldCommand(field, "cut"),
     },
     {
       label: t("复制"),
       disabled: !hasSelection,
-      onClick: () => void writeClipboard(selected),
+      onClick: () => runTextFieldCommand(field, "copy"),
     },
     {
       label: t("粘贴"),
-      onClick: () => {
-        void navigator.clipboard
-          .readText()
-          .then((text) => {
-            if (!text) return;
-            setFieldValue(
-              field,
-              field.value.slice(0, start) + text + field.value.slice(end),
-            );
-            field.setSelectionRange(start + text.length, start + text.length);
-          })
-          .catch(() => {
-            /* 剪贴板不可用时静默：用户仍可用 Ctrl+V。 */
-          });
-      },
+      onClick: () => runTextFieldCommand(field, "paste"),
     },
     { separator: true },
     {
       label: t("全选"),
-      onClick: () => {
-        field.focus();
-        field.select();
-      },
+      onClick: () => runTextFieldCommand(field, "selectAll"),
     },
   ];
 }

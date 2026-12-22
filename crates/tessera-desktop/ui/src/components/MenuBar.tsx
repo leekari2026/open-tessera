@@ -1,9 +1,13 @@
 import type { MenuItem } from "./ContextMenu";
 import type { EditorCommand } from "./SqlEditor";
 import type { RibbonPanel } from "./Ribbon";
+import type { NativeMenu, NativeMenuItem } from "../platform/menu";
+import { editMenuItems } from "../editKeys";
 import { t } from "../i18n";
 
 type Props = {
+  /** macOS：编辑菜单的快捷键提示用 ⌘ 约定（窗内 HTML 菜单条只在其他平台渲染）。 */
+  isMac?: boolean;
   onNewConnection: () => void;
   onImportNavicat: () => void;
   /** 导出 Tessera 连接文件（.tconn）。 */
@@ -60,7 +64,17 @@ type Props = {
   onMenu: (x: number, y: number, items: MenuItem[]) => void;
 };
 
-export function MenuBar({
+export type MenuBarMenu = { id: string; label: string; items: MenuItem[] };
+
+/**
+ * HTML 菜单条与 macOS 原生菜单共用的菜单模型。
+ *
+ * 每项带稳定 `action` id：macOS 上主进程只拿得到序列化后的模型，
+ * 点击回传 id，由 App 在最新模型里找回 onClick 执行，禁用态、
+ * 最近文件、查询菜单的动态项因此两边完全一致。
+ */
+export function buildMenuBarMenus({
+  isMac = false,
   onNewConnection,
   onImportNavicat,
   onExportConnections,
@@ -89,111 +103,132 @@ export function MenuBar({
   onTransfer,
   onDataSync,
   onAbout,
-  onMenu,
-}: Props) {
-  const menus: { label: string; items: MenuItem[] }[] = [
+}: Omit<Props, "onMenu">): MenuBarMenu[] {
+  return [
     {
+      id: "file",
       label: t("文件"),
       items: [
-        { label: t("新建连接..."), onClick: onNewConnection },
-        { label: t("导入 Navicat 连接..."), onClick: onImportNavicat },
-        { label: t("导入连接..."), onClick: onImportConnections },
-        { label: t("导出连接..."), onClick: onExportConnections },
-        { label: t("新建查询"), onClick: onNewQuery },
+        { label: t("新建连接..."), action: "new-connection", onClick: onNewConnection },
+        { label: t("导入 Navicat 连接..."), action: "import-navicat", onClick: onImportNavicat },
+        { label: t("导入连接..."), action: "import-connections", onClick: onImportConnections },
+        { label: t("导出连接..."), action: "export-connections", onClick: onExportConnections },
+        { label: t("新建查询"), action: "new-query", onClick: onNewQuery },
         { separator: true },
-        { label: t("打开 SQL 文件..."), onClick: onOpenSqlFile },
+        { label: t("打开 SQL 文件..."), action: "open-sql-file", onClick: onOpenSqlFile },
         ...(recentSqlFiles.length > 0
           ? [
               {
                 label: t("最近打开的文件"),
                 children: recentSqlFiles.map((path) => ({
                   label: path.split(/[\/]/).pop() ?? path,
+                  action: `open-recent:${path}`,
                   onClick: () => onOpenRecentSql(path),
                 })),
               },
             ]
           : []),
-        { label: t("另存为 SQL 文件..."), onClick: onSaveSqlFile },
+        { label: t("另存为 SQL 文件..."), action: "save-sql-file", onClick: onSaveSqlFile },
         { separator: true },
-        { label: t("关闭标签页"), onClick: onCloseTab },
-        { label: t("关闭所有标签页"), onClick: onCloseAllTabs },
+        { label: t("关闭标签页"), action: "close-tab", onClick: onCloseTab },
+        { label: t("关闭所有标签页"), action: "close-all-tabs", onClick: onCloseAllTabs },
       ],
     },
     {
+      id: "edit",
       label: t("编辑"),
       // 这些命令以前是四个灰着的占位项；编辑器其实早就支持，直接接上。
-      items: [
-        { label: t("撤销 · Ctrl+Z"), onClick: () => onEditCommand("undo") },
-        { label: t("重做 · Ctrl+Y"), onClick: () => onEditCommand("redo") },
-        { separator: true },
-        { label: t("剪切 · Ctrl+X"), onClick: () => onEditCommand("cut") },
-        { label: t("复制 · Ctrl+C"), onClick: () => onEditCommand("copy") },
-        { label: t("粘贴 · Ctrl+V"), onClick: () => onEditCommand("paste") },
-        { separator: true },
-        { label: t("全选 · Ctrl+A"), onClick: () => onEditCommand("selectAll") },
-      ],
+      // 快捷键提示按操作系统区分：mac 是 ⌘ 约定，其他平台是 Ctrl+…。
+      items: editMenuItems(isMac, onEditCommand),
     },
     {
+      id: "view",
       label: t("查看"),
       items: [
-        { label: t("刷新"), onClick: onRefresh },
+        { label: t("刷新"), action: "refresh", onClick: onRefresh },
         { separator: true },
-        { label: t("连接信息"), onClick: onToggleInfo },
-        { label: t("查询历史"), onClick: onHistory },
-        { label: t("代码片段"), onClick: onSnippets },
-        { label: t("查询库"), onClick: () => onOpenPanel("library") },
+        { label: t("连接信息"), action: "toggle-info", onClick: onToggleInfo },
+        { label: t("查询历史"), action: "history", onClick: onHistory },
+        { label: t("代码片段"), action: "snippets", onClick: onSnippets },
+        { label: t("查询库"), action: "panel-library", onClick: () => onOpenPanel("library") },
       ],
     },
     ...(queryMenu && queryMenu.length > 0
-      ? [{ label: t("查询"), items: queryMenu }]
+      ? [{ id: "query", label: t("查询"), items: queryMenu }]
       : []),
     {
+      id: "tools",
       label: t("工具"),
       items: [
-        { label: t("全局搜索..."), onClick: onSearch },
-        { label: t("会话管理..."), onClick: onSessions },
-        { label: t("锁等待..."), onClick: onLocks },
-        { label: t("用户与权限"), onClick: () => onOpenPanel("users") },
-        { label: t("计划任务"), onClick: () => onOpenPanel("tasks") },
+        { label: t("全局搜索..."), action: "search", onClick: onSearch },
+        { label: t("会话管理..."), action: "sessions", onClick: onSessions },
+        { label: t("锁等待..."), action: "locks", onClick: onLocks },
+        { label: t("用户与权限"), action: "panel-users", onClick: () => onOpenPanel("users") },
+        { label: t("计划任务"), action: "panel-tasks", onClick: () => onOpenPanel("tasks") },
         { separator: true },
-        { label: t("结构对比..."), onClick: onCompareSchemas },
-        { label: t("数据传输..."), onClick: onTransfer },
-        { label: t("数据同步..."), onClick: onDataSync },
+        { label: t("结构对比..."), action: "compare-schemas", onClick: onCompareSchemas },
+        { label: t("数据传输..."), action: "transfer", onClick: onTransfer },
+        { label: t("数据同步..."), action: "data-sync", onClick: onDataSync },
       ],
     },
     {
+      id: "settings",
       label: t("设置"),
       items: [
-        { label: t("选项..."), onClick: onSettings },
-        { label: t("AI 助手..."), onClick: onAiSettings },
+        { label: t("选项..."), action: "settings", onClick: onSettings },
+        { label: t("AI 助手..."), action: "ai-settings", onClick: onAiSettings },
       ],
     },
     {
+      id: "window",
       label: t("窗口"),
       items: [
-        { label: t("关闭标签页"), onClick: onCloseTab },
-        { label: t("关闭所有标签页"), onClick: onCloseAllTabs },
+        { label: t("关闭标签页"), action: "close-tab", onClick: onCloseTab },
+        { label: t("关闭所有标签页"), action: "close-all-tabs", onClick: onCloseAllTabs },
       ],
     },
     {
+      id: "help",
       label: t("帮助"),
       items: [
-        { label: t("快捷键"), onClick: onShortcuts },
+        { label: t("快捷键"), action: "shortcuts", onClick: onShortcuts },
         { separator: true },
-        { label: t("关于 Tessera"), onClick: onAbout },
+        { label: t("关于 Tessera"), action: "about", onClick: onAbout },
       ],
     },
   ];
+}
+
+/** 去掉 onClick 等不可序列化字段，只留主进程建原生菜单需要的部分。 */
+export function toNativeMenus(menus: MenuBarMenu[]): NativeMenu[] {
+  const item = (entry: MenuItem): NativeMenuItem =>
+    entry.separator
+      ? { separator: true }
+      : {
+          action: entry.action,
+          label: entry.label,
+          disabled: entry.disabled,
+          children: entry.children?.map(item),
+        };
+  return menus.map((menu) => ({
+    id: menu.id,
+    label: menu.label,
+    items: menu.items.map(item),
+  }));
+}
+
+export function MenuBar(props: Props) {
+  const menus = buildMenuBarMenus(props);
 
   return (
     <div className="menubar">
       {menus.map((menu) => (
         <button
-          key={menu.label}
+          key={menu.id}
           className="menubar-item"
           onClick={(event) => {
             const rect = event.currentTarget.getBoundingClientRect();
-            onMenu(rect.left, rect.bottom + 2, menu.items);
+            props.onMenu(rect.left, rect.bottom + 2, menu.items);
           }}
         >
           {menu.label}

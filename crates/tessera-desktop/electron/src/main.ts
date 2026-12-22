@@ -8,6 +8,7 @@ import {
   type MessageBoxOptions,
   type OpenDialogOptions,
   type SaveDialogOptions,
+  nativeImage,
   session,
   webContents,
 } from "electron";
@@ -163,7 +164,8 @@ function installMenu(): void {
     Menu.setApplicationMenu(null);
     return;
   }
-  // 只放编辑与全屏：View 菜单的默认角色带「放大 / 缩小」，与禁用缩放的约定冲突。
+  // 渲染层还没提交菜单模型前的兜底：只放编辑与全屏。
+  // View 菜单的默认角色带「放大 / 缩小」，与禁用缩放的约定冲突。
   const template: MenuItemConstructorOptions[] = [
     { role: "appMenu" },
     { role: "editMenu" },
@@ -176,6 +178,64 @@ function installMenu(): void {
     },
     { role: "windowMenu" },
   ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+type NativeMenuItem = {
+  action?: string;
+  label?: string;
+  disabled?: boolean;
+  separator?: boolean;
+  children?: NativeMenuItem[];
+};
+
+type NativeMenu = { id: string; label: string; items: NativeMenuItem[] };
+
+/** 模型项 → 原生菜单项；点击只回传动作 id，handler 在渲染层。 */
+function nativeItem(item: NativeMenuItem): MenuItemConstructorOptions {
+  if (item.separator) return { type: "separator" };
+  if (item.children) {
+    return {
+      label: item.label,
+      enabled: !item.disabled,
+      submenu: item.children.map(nativeItem),
+    };
+  }
+  return {
+    label: item.label,
+    enabled: !item.disabled,
+    click: () => {
+      if (item.action) win?.webContents.send("tessera:menu-action", item.action);
+    },
+  };
+}
+
+/**
+ * macOS 的系统菜单条由渲染层的菜单模型重建：禁用态、最近文件、
+ * 查询菜单的动态项与界面语言都以模型为准，主进程不另维护一份。
+ * 自定义项不注册加速键——registerAccelerator: false 只支持 Windows / Linux，
+ * mac 上注册了会抢走编辑器 / 网格 / 对象树的页面按键；⌘ 编辑键由渲染层
+ * 按操作系统自行处理（见 ui/src/editKeys.ts 与 App 的输入框键位监听），
+ * 菜单标签里内嵌 ⌘ 提示。只有 appMenu 角色自带 ⌘Q / ⌘H 等系统约定。
+ */
+function installNativeMenu(model: unknown): void {
+  if (process.platform !== "darwin") return;
+  const menus = (Array.isArray(model) ? model : []) as NativeMenu[];
+  const template: MenuItemConstructorOptions[] = [{ role: "appMenu" }];
+  for (const menu of menus) {
+    const submenu = menu.items.map(nativeItem);
+    if (menu.id === "view") {
+      submenu.push(
+        { type: "separator" },
+        { role: "togglefullscreen" },
+        ...(devtools ? [{ role: "toggleDevTools" } as MenuItemConstructorOptions] : []),
+      );
+    }
+    if (menu.id === "window") {
+      submenu.push({ type: "separator" }, { role: "minimize" }, { role: "zoom" });
+    }
+    template.push({ label: menu.label, submenu });
+  }
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
@@ -255,6 +315,8 @@ async function recoverFromDaemonExit(reason: string): Promise<void> {
 }
 
 function setupIpc(): void {
+  ipcMain.on("tessera:menu:set", (_event, model: unknown) => installNativeMenu(model));
+
   ipcMain.handle("tessera:invoke", async (_event, method: unknown, params: unknown): Promise<IpcResult> => {
     if (typeof method !== "string" || method.length === 0) {
       return { ok: false, error: "非法方法名" };
@@ -374,10 +436,16 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.setAppUserModelId("com.tessera.desktop");
+  // dev 下跑的是 Electron.app，菜单与 Dock 默认显示 Electron；名字与图标在这里纠正。
+  app.setName("Tessera");
 
   app
     .whenReady()
     .then(async () => {
+      if (process.platform === "darwin" && !app.isPackaged) {
+        const icon = path.resolve(__dirname, "../../icons/icon.png");
+        if (fs.existsSync(icon)) app.dock?.setIcon(nativeImage.createFromPath(icon));
+      }
       installMenu();
       installPermissionPolicy();
       setupIpc();

@@ -36,6 +36,10 @@ declare global {
       onCloseRequested(handler: (event: { preventDefault(): void }) => void): () => void;
       /** 关闭主窗口；会再触发一次 onCloseRequested，确认通过后才真正关闭。 */
       closeWindow(): Promise<void>;
+      /** 提交 macOS 原生菜单模型；其他平台主进程忽略。 */
+      setMenu(menus: unknown): void;
+      /** macOS 原生菜单点击回传动作 id。 */
+      onMenuAction(handler: (action: string) => void): () => void;
       platform: "windows" | "macos" | "linux";
     };
   }

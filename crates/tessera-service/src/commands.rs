@@ -2400,27 +2400,21 @@ fn execute_task(state: &AppState, task: &ScheduledTask) -> Result<String, String
             };
             // 转储走带回复通道的命令：在锁外等结果，不能一边持锁一边等
             // 600 秒——那会把 poll_events 和所有其他连接一起堵死。
+            // 脚本由会话线程直接写盘，这里只等统计，不把整份 SQL 收进内存。
             let (tx, rx) = std::sync::mpsc::channel();
             let sent = state.with_session(&task.conn_id, |session| {
                 session.handle.send(SessionCommand::Dump {
                     options,
+                    path: file.to_string_lossy().into_owned(),
                     reply: Some(tx),
                 })
             })?;
             if !sent {
                 return Err(String::from("连接已断开"));
             }
-            let sql = rx
-                .recv_timeout(std::time::Duration::from_secs(600))
+            rx.recv_timeout(std::time::Duration::from_secs(600))
                 .map_err(|_| String::from("备份超时（10 分钟）"))?
-                .map_err(|e| e.to_string())?
-                .0;
-
-            if let Some(parent) = file.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("创建备份目录失败: {e}"))?;
-            }
-            std::fs::write(&file, sql).map_err(|e| format!("写备份文件失败: {e}"))?;
+                .map_err(|e| e.to_string())?;
             Ok(format!("已备份到 {}", file.display()))
         }
         tessera_core::TaskAction::Transfer { spec } => {
@@ -3071,21 +3065,29 @@ pub fn run_sql_file(
     Ok(())
 }
 
-/// 导出 SQL：把结构 + 数据渲染成脚本，结果由 `DumpDone` 事件回传。
+/// 导出 SQL：把结构 + 数据渲染成脚本，由会话线程直接流式写入 `path`，
+/// 完成后由 `DumpDone` 事件回传路径与统计。
 ///
 /// 走会话线程而不是在这里另开连接：同一会话上未提交的事务和刚切换的库
 /// 都在那条连接上，另开连接导出的数据会和界面看到的不一致。
+///
+/// 脚本不经过前端：整份经 IPC 搬运会在 V8 里驻留多份副本，大库直接闪退。
 #[hostshim::command(rename_all = "camelCase")]
 pub fn dump_sql_file(
     state: State<'_, AppState>,
     conn_id: String,
+    path: String,
     input: DumpInput,
 ) -> Result<(), String> {
+    if path.trim().is_empty() {
+        return Err(String::from("导出路径不能为空"));
+    }
     send(
         state.inner(),
         &conn_id,
         SessionCommand::Dump {
             options: input.into(),
+            path,
             reply: None,
         },
     )

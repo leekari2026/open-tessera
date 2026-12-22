@@ -63,5 +63,15 @@ contextBridge.exposeInMainWorld("tessera", {
   saveDialog: (options: unknown) => ipcRenderer.invoke("tessera:dialog:save", options),
   confirmDialog: (message: string, options: unknown) =>
     ipcRenderer.invoke("tessera:dialog:confirm", message, options),
+
+  // macOS 原生菜单：渲染层提交模型，主进程重建系统菜单条；点击回传动作 id。
+  setMenu: (menus: unknown) => ipcRenderer.send("tessera:menu:set", menus),
+  onMenuAction: (handler: (action: string) => void) => {
+    const listener = (_event: unknown, action: string) => handler(action);
+    ipcRenderer.on("tessera:menu-action", listener);
+    return () => {
+      ipcRenderer.removeListener("tessera:menu-action", listener);
+    };
+  },
   platform,
 });

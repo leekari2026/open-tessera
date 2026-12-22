@@ -8,6 +8,11 @@ export type MenuItem = {
   danger?: boolean;
   separator?: boolean;
   /**
+   * 稳定动作 id。macOS 的原生菜单由主进程按模型重建，点击只回传 id，
+   * 渲染层靠它找回 onClick；HTML 菜单不读这个字段。
+   */
+  action?: string;
+  /**
    * 子菜单项。有值时这一行变成可展开的父项，鼠标悬停后向右展开，
    * 右边界放不下时自动翻到左侧。
    *

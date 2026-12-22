@@ -118,19 +118,40 @@ impl DumpProgress {
     }
 }
 
-/// 把结构 + 数据渲染成 SQL 脚本。
+/// 把结构 + 数据渲染成 SQL 脚本（整份留在内存里）。
 ///
-/// `on_progress` 在每个对象开始/结束时被调用；传 `|_| {}` 表示不关心进度。
+/// 只给库到库传输这类「生成后马上在进程内消费」的场景用；
+/// 导出到文件请走 [`dump_sql_to`]，别让整份脚本经过 IPC。
 pub fn dump_sql(
     connection: &mut dyn Connection,
     driver: &dyn Driver,
     options: &DumpOptions,
-    mut on_progress: impl FnMut(&DumpProgress),
+    on_progress: impl FnMut(&DumpProgress),
 ) -> Result<(String, DumpStats)> {
+    let mut buf = Vec::new();
+    let stats = dump_sql_to(connection, driver, options, &mut buf, on_progress)?;
+    // 写入内容全部来自 Rust 字符串，必然是合法 UTF-8。
+    let sql = String::from_utf8(buf).expect("dump output must be UTF-8");
+    Ok((sql, stats))
+}
+
+/// 把结构 + 数据渲染成 SQL 脚本，**流式写入** `out`。
+///
+/// 整库转储可能有几百 MB 甚至更大：脚本经 NDJSON → 主进程 → 渲染进程
+/// 来回搬运会在 V8 里驻留多份副本，大库直接把主进程撑爆（实测闪退）。
+/// 所以文件导出由会话线程直接写盘，事件里只回统计与路径。
+///
+/// `on_progress` 在每个对象开始/结束时被调用；传 `|_| {}` 表示不关心进度。
+pub fn dump_sql_to(
+    connection: &mut dyn Connection,
+    driver: &dyn Driver,
+    options: &DumpOptions,
+    out: &mut dyn std::io::Write,
+    mut on_progress: impl FnMut(&DumpProgress),
+) -> Result<DumpStats> {
     let namespace = options.namespace.as_deref();
     // 读库用 namespace，写语句用 `script_ns`：两者分开，脚本才不会绑死库名。
     let script_ns = if options.qualify_tables { namespace } else { None };
-    let mut out = String::new();
     let mut stats = DumpStats::default();
     let mut progress = DumpProgress {
         phase: DumpPhase::ReadingCatalog,
@@ -138,8 +159,8 @@ pub fn dump_sql(
     };
     on_progress(&progress);
 
-    out.push_str(&driver.dump_preamble(script_ns));
-    out.push('\n');
+    out.write_all(driver.dump_preamble(script_ns).as_bytes())?;
+    out.write_all(b"\n")?;
 
     let catalog = connection.catalog_in(namespace)?;
     let catalog: Vec<TableCatalog> = if options.tables.is_empty() {
@@ -165,17 +186,18 @@ pub fn dump_sql(
         // 视图 / 物化视图 / 序列只有定义，没有可回放的数据：
         // 对视图发 INSERT 会被服务端拒绝，序列连列都没有。
         let no_data = !matches!(table.table.kind, crate::driver::TableKind::Table);
-        out.push_str(&format!(
+        write!(
+            out,
             "\n-- ----------------------------\n-- Table structure for {name}\n-- ----------------------------\n"
-        ));
+        )?;
 
         if options.include_structure {
             if options.add_drop
                 && matches!(table.table.kind, crate::driver::TableKind::Table)
             {
                 // 只给表写 DROP TABLE；视图/物化视图/序列的删除语句不是它。
-                out.push_str(&driver.dump_drop(script_ns, name));
-                out.push('\n');
+                out.write_all(driver.dump_drop(script_ns, name).as_bytes())?;
+                out.write_all(b"\n")?;
             }
             // 优先用服务端 DDL（含索引、约束、引擎参数）；拿不到时按列拼一份。
             let ddl = match connection.table_ddl(namespace, name) {
@@ -190,8 +212,8 @@ pub fn dump_sql(
                 }
                 Err(_) => synthesize_create(driver, script_ns, &table.table.name, &table.columns),
             };
-            out.push_str(&ensure_terminated(&ddl));
-            out.push('\n');
+            out.write_all(ensure_terminated(&ddl).as_bytes())?;
+            out.write_all(b"\n")?;
         }
 
         if options.include_data && !no_data {
@@ -205,10 +227,11 @@ pub fn dump_sql(
             let column_names: Vec<String> = result.columns.iter().map(|c| c.name.clone()).collect();
             if result.truncated {
                 // 不能静默少数据：脚本里留一条明显警告，传输方也据此报错。
-                out.push_str(&format!(
-                    "-- 警告：表 {name} 超过 {} 行，下面只包含前 {} 行的数据\n",
+                writeln!(
+                    out,
+                    "-- 警告：表 {name} 超过 {} 行，下面只包含前 {} 行的数据",
                     DUMP_ROW_LIMIT, DUMP_ROW_LIMIT
-                ));
+                )?;
                 stats.truncated_tables.push(name.clone());
             }
             // SELECT 用 namespace（要从正确的库读），INSERT 用 script_ns（写哪由导入方决定）。
@@ -240,26 +263,27 @@ pub fn dump_sql(
 
             if options.extended_inserts {
                 for chunk in result.rows.chunks(options.rows_per_insert.max(1)) {
-                    out.push_str(&prefix);
-                    out.push(' ');
-                    out.push_str(
-                        &chunk
+                    out.write_all(prefix.as_bytes())?;
+                    out.write_all(b" ")?;
+                    out.write_all(
+                        chunk
                             .iter()
                             .map(|row| value_tuple(driver, row))
                             .collect::<Vec<_>>()
-                            .join(", "),
-                    );
-                    out.push_str(&suffix);
-                    out.push('\n');
+                            .join(", ")
+                            .as_bytes(),
+                    )?;
+                    out.write_all(suffix.as_bytes())?;
+                    out.write_all(b"\n")?;
                     progress.rows_done += chunk.len();
                 }
             } else {
                 for row in &result.rows {
-                    out.push_str(&prefix);
-                    out.push(' ');
-                    out.push_str(&value_tuple(driver, row));
-                    out.push_str(&suffix);
-                    out.push('\n');
+                    out.write_all(prefix.as_bytes())?;
+                    out.write_all(b" ")?;
+                    out.write_all(value_tuple(driver, row).as_bytes())?;
+                    out.write_all(suffix.as_bytes())?;
+                    out.write_all(b"\n")?;
                     progress.rows_done += 1;
                 }
             }
@@ -275,9 +299,9 @@ pub fn dump_sql(
     progress.current.clear();
     on_progress(&progress);
 
-    out.push('\n');
-    out.push_str(&driver.dump_epilogue());
-    Ok((out, stats))
+    out.write_all(b"\n")?;
+    out.write_all(driver.dump_epilogue().as_bytes())?;
+    Ok(stats)
 }
 
 /// 一行数据 → `(v1, v2, ...)`。
@@ -493,6 +517,24 @@ mod tests {
         assert!(sql.contains("DROP TABLE IF EXISTS \"users\""));
         assert!(sql.contains("CREATE TABLE \"users\" (id integer);"));
         assert!(sql.contains("INSERT INTO \"users\" (\"id\", \"name\") VALUES (1, 'a'), (2, NULL);"));
+    }
+
+    #[test]
+    fn dump_to_writer_matches_in_memory_script() {
+        // 文件导出走流式写入：内容必须和整份生成完全一致。
+        let mut connection = FakeConnection {
+            catalog: vec![TableCatalog {
+                table: TableInfo::new("users", TableKind::Table),
+                columns: columns(),
+            }],
+        };
+        let options = DumpOptions::default();
+        let (sql, stats) = dump_sql(&mut connection, &Stub, &options, |_| {}).unwrap();
+        let mut buf = Vec::new();
+        let streamed = dump_sql_to(&mut connection, &Stub, &options, &mut buf, |_| {}).unwrap();
+        assert_eq!(String::from_utf8(buf).unwrap(), sql);
+        assert_eq!(streamed.tables, stats.tables);
+        assert_eq!(streamed.rows, stats.rows);
     }
 
     struct NamedDriver(&'static str);

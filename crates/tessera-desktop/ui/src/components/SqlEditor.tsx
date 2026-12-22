@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useImperativeHandle, useRef, forwardRef } from "react";
+import { isMacPlatform } from "../platform/app";
 import { Compartment, EditorState, Prec } from "@codemirror/state";
 import {
   crosshairCursor,
@@ -1003,6 +1004,31 @@ export const SqlEditor = forwardRef<SqlEditorHandle, Props>(function SqlEditor(
               key: "Mod-Space",
               run: (target) => {
                 startCompletion(target);
+                return true;
+              },
+            },
+            {
+              // mac 的 ⌘Space（Mod-Space）被系统 Spotlight 占用，
+              // 另绑 Ctrl+Space 保证补全可用；其他平台与 Mod-Space 重复，无副作用。
+              key: "Ctrl-Space",
+              run: (target) => {
+                startCompletion(target);
+                return true;
+              },
+            },
+            {
+              // macOS 没有原生 Edit 菜单，⌘V 不会触发 paste 事件，
+              // 这里读剪贴板插入（与右键菜单的粘贴同路径）。
+              // 其他平台返回 false，保留原生 paste 事件。
+              key: "Mod-v",
+              run: (target) => {
+                if (!isMacPlatform()) return false;
+                void navigator.clipboard
+                  .readText()
+                  .then((text) => {
+                    if (text) replaceSelection(target, text);
+                  })
+                  .catch(() => {});
                 return true;
               },
             },

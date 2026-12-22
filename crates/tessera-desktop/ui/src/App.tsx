@@ -5,7 +5,7 @@ import {
   save as saveDialog,
 } from "./platform/dialog";
 import { invoke } from "./platform/core";
-import { getVersion } from "./platform/app";
+import { getVersion, isMacPlatform } from "./platform/app";
 import { api } from "./api";
 import { quoteIdentifier } from "./sqlGenerator";
 import { initialModel, reducer, type Model } from "./state";
@@ -79,7 +79,13 @@ import {
 import { Sidebar } from "./components/Sidebar";
 import { ObjectList } from "./components/ObjectList";
 import { InfoPane } from "./components/InfoPane";
-import { MenuBar } from "./components/MenuBar";
+import {
+  MenuBar,
+  buildMenuBarMenus,
+  toNativeMenus,
+  type MenuBarMenu,
+} from "./components/MenuBar";
+import { setNativeMenu, onNativeMenuAction } from "./platform/menu";
 import { Ribbon, type RibbonPanel } from "./components/Ribbon";
 import { QueryTabs } from "./components/QueryTabs";
 import { SqlEditor, type EditorCommand, type SqlEditorHandle } from "./components/SqlEditor";
@@ -190,7 +196,8 @@ import {
   type ScriptProgressState,
 } from "./scriptImport";
 import { ContextMenu, type MenuItem } from "./components/ContextMenu";
-import { isTextField, textFieldMenuItems } from "./textMenu";
+import { isTextField, runTextFieldCommand, textFieldMenuItems } from "./textMenu";
+import { inputEditCommand } from "./editKeys";
 import { redoDepth, undoDepth } from "@codemirror/commands";
 import { Icon } from "./components/Icon";
 import { useMediaQuery, useResizableWidth } from "./useResizable";
@@ -559,6 +566,9 @@ export default function App() {
   /** 更窄：辅助面板改为覆盖式，不再挤压编辑器。 */
   const compact = useMediaQuery("(max-width: 980px)");
   const editorRef = useRef<SqlEditorHandle>(null);
+  /** 最新菜单模型：macOS 原生菜单点击回传 id 时在这里找回 onClick。 */
+  const menuModelRef = useRef<MenuBarMenu[]>([]);
+  const isMac = isMacPlatform();
   /**
    * 每次执行在历史里的临时状态，按连接排队。
    *
@@ -671,8 +681,6 @@ export default function App() {
   /** 正在请求的结构目录 key（connId\0namespace），防止重复请求。 */
   const catalogRequests = useRef<Set<string>>(new Set());
   const catalogWarnings = useRef<Set<string>>(new Set());
-  /** 正在导出 SQL 的连接 → 目标文件路径（转储结果回来时落盘）。 */
-  const dumpTargetRef = useRef<Map<string, string>>(new Map());
   /**
    * 正在等删除结果的连接。
    *
@@ -1019,48 +1027,31 @@ export default function App() {
                 );
               }
               if (event.type === "dumpDone") {
-                // 转储脚本由会话线程生成，这里落盘（用户已经选好路径）。
-                const target = dumpTargetRef.current.get(conn.id);
-                dumpTargetRef.current.delete(conn.id);
-                if (target) {
-                  void api
-                    .saveTextFile(target, event.sql)
-                    .then(() => {
-                      // 落盘成功才算完成，弹窗这时才允许关闭。
-                      setDumpProgress((previous) =>
-                        previous && previous.connId === conn.id
-                          ? {
-                              ...previous,
-                              phase: "finishing",
-                              tablesDone: event.tables,
-                              tablesTotal: event.tables,
-                              rowsDone: event.rows,
-                              done: {
-                                ok: true,
-                                // 仅结构导出没有行，别写成「0 行」让人以为漏了数据。
-                                message:
-                                  event.rows > 0
-                                    ? t("已导出 {0} 个对象 / {1} 行", { 0: event.tables, 1: event.rows.toLocaleString() })
-                                    : t("已导出 {0} 个对象（仅结构）", { 0: event.tables }),
-                              },
-                            }
-                          : previous,
-                      );
-                    })
-                    .catch((error) =>
-                      setDumpProgress((previous) =>
-                        previous && previous.connId === conn.id
-                          ? {
-                              ...previous,
-                              done: { ok: false, message: t("写入文件失败：{0}", { 0: String(error) }) },
-                            }
-                          : previous,
-                      ),
-                    );
-                }
+                // 脚本已由会话线程直接写盘（整份经前端搬运会把大库导崩），
+                // 这里只收尾：弹窗进入完成态，截断的表要明说。
+                // 仅结构导出没有行，别写成「0 行」让人以为漏了数据。
+                const base =
+                  event.rows > 0
+                    ? t("已导出 {0} 个对象 / {1} 行", { 0: event.tables, 1: event.rows.toLocaleString() })
+                    : t("已导出 {0} 个对象（仅结构）", { 0: event.tables });
+                const message =
+                  event.truncatedTables.length > 0
+                    ? `${base}。${t("注意：{0} 超过单表 100 万行上限，只导出了前 100 万行", { 0: event.truncatedTables.join("、") })}`
+                    : base;
+                setDumpProgress((previous) =>
+                  previous && previous.connId === conn.id
+                    ? {
+                        ...previous,
+                        phase: "finishing",
+                        tablesDone: event.tables,
+                        tablesTotal: event.tables,
+                        rowsDone: event.rows,
+                        done: { ok: true, message },
+                      }
+                    : previous,
+                );
               }
               if (event.type === "dumpFailed") {
-                dumpTargetRef.current.delete(conn.id);
                 setDumpProgress((previous) =>
                   previous && previous.connId === conn.id
                     ? {
@@ -3557,7 +3548,6 @@ function releaseTabResults(tab: Tab | undefined) {
       }
       if (!path) return;
       const input: DumpInput = dumpInputFor(namespace, mode);
-      dumpTargetRef.current.set(conn.id, path);
       // 先开进度弹窗（0%），后续由 dumpProgress 事件推进。
       setDumpProgress({
         connId: conn.id,
@@ -3572,9 +3562,8 @@ function releaseTabResults(tab: Tab | undefined) {
         done: null,
       });
       try {
-        await api.dumpSqlFile(conn.id, input);
+        await api.dumpSqlFile(conn.id, path, input);
       } catch (error) {
-        dumpTargetRef.current.delete(conn.id);
         // 命令都没发出去：直接让弹窗进入失败态，用户看到原因后可以关闭。
         setDumpProgress((previous) =>
           previous && previous.connId === conn.id
@@ -4037,7 +4026,8 @@ function releaseTabResults(tab: Tab | undefined) {
         // Alt+P：从光标所在语句执行到末尾（与 DBeaver 一致）。
         event.preventDefault();
         runFromCursor();
-      } else if (mod && event.key.toLowerCase() === "q") {
+      } else if (mod && event.key.toLowerCase() === "q" && !(isMac && event.metaKey)) {
+        // macOS 的 ⌘Q 是系统退出约定，交给原生 appMenu；Ctrl+Q 与其他平台一致新建查询。
         event.preventDefault();
         newQueryTab();
       } else if (mod && event.key.toLowerCase() === "w") {
@@ -4081,7 +4071,25 @@ function releaseTabResults(tab: Tab | undefined) {
       window.removeEventListener("keydown", onKeyCapture, true);
       window.removeEventListener("keydown", onKey);
     };
-  }, [newQueryTab, closeTab, runActive, runFromCursor, runScript, refreshActive, saveSqlFile, stopActive, focusMode]);
+  }, [newQueryTab, closeTab, runActive, runFromCursor, runScript, refreshActive, saveSqlFile, stopActive, focusMode, isMac]);
+
+  // macOS 输入框的编辑键：系统菜单不注册编辑加速键（registerAccelerator 不支持
+  // mac，注册了会抢走编辑器 / 网格的按键），⌘Z / ⌘X / ⌘C / ⌘V / ⌘A 没有原生
+  // Edit 菜单可依赖，这里对焦点控件执行，与右键菜单同一套实现。
+  // 编辑器 / 网格 / 对象树各有键位处理，只接管原生输入框；其他平台原生生效，不接管。
+  useEffect(() => {
+    if (!isMac) return;
+    const onInputKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || !event.metaKey || event.ctrlKey || event.altKey) return;
+      if (!isTextField(event.target)) return;
+      const command = inputEditCommand(event.key, event.shiftKey);
+      if (!command) return;
+      event.preventDefault();
+      runTextFieldCommand(event.target, command);
+    };
+    window.addEventListener("keydown", onInputKey);
+    return () => window.removeEventListener("keydown", onInputKey);
+  }, [isMac]);
 
   // 浏览器右键菜单在宿主侧已关闭（见 electron/src/main.ts 的 context-menu 处理）。
   // 这里给编辑器和输入框补上应用自己的菜单，其余没接管右键的区域一律吞掉默认行为。
@@ -4733,57 +4741,72 @@ function releaseTabResults(tab: Tab | undefined) {
     const items: MenuItem[] = [
       {
         label: `${activeLanguage.runLabel} · Ctrl+Enter`,
+        action: "run-active",
         onClick: runActive,
         disabled: !canRun || !hasSql,
       },
       {
         label: `${t("执行全部")} · Ctrl+Shift+Enter`,
+        action: "run-script",
         onClick: runScript,
         disabled: !canRun || !hasSql,
       },
       {
         label: `${t("从光标执行到末尾")} · Alt+P`,
+        action: "run-from-cursor",
         onClick: runFromCursor,
         disabled: !canRun || !hasSql,
       },
       { separator: true },
       {
         label: t("执行为计数"),
+        action: "run-count",
         onClick: runCountNow,
         disabled: !canRun || !hasSql,
       },
       {
         label: t("执行选中表达式"),
+        action: "run-selection",
         onClick: runSelectionExpression,
         disabled: !canRun || !hasSql,
       },
       {
         label: t("在新标签页执行"),
+        action: "run-new-tab",
         onClick: runInNewTab,
         disabled: !canRun || !hasSql,
       },
       { separator: true },
       {
         label: `${t("停止")} · Esc`,
+        action: "stop",
         onClick: stopActive,
         disabled: !tab?.running,
       },
       { separator: true },
       {
         label: `${t("格式化")} · Ctrl+Shift+F`,
+        action: "format",
         onClick: () => editorRef.current?.format(),
         disabled: !tab || !activeLanguage.supportsFormat,
       },
-      { label: t("执行计划"), onClick: () => void runExplain(), disabled: !canExplain },
+      {
+        label: t("执行计划"),
+        action: "explain",
+        onClick: () => void runExplain(),
+        disabled: !canExplain,
+      },
       { separator: true },
       {
         label: `${findOpen ? t("关闭查找替换") : t("查找替换")} · Ctrl+F`,
+        action: "find",
         onClick: () => setFindOpen(!findOpen),
         disabled: !tab,
       },
       {
         label:
           sidePanel === "outline" ? t("关闭代码大纲") : t("代码大纲"),
+        action: "outline",
         onClick: () =>
           setSidePanel(sidePanel === "outline" ? null : "outline"),
         disabled: !tab || !activeLanguage.supportsOutline,
@@ -4791,11 +4814,13 @@ function releaseTabResults(tab: Tab | undefined) {
       {
         label:
           sidePanel === "group" ? t("关闭分组统计") : t("分组统计"),
+        action: "group",
         onClick: toggleGroupPanel,
         disabled: !tab || !activeResult,
       },
       {
         label: `${focusMode ? t("退出全屏编辑") : t("全屏编辑")} · F11`,
+        action: "focus-mode",
         onClick: () => setFocusMode(!focusMode),
         disabled: !tab,
       },
@@ -4808,16 +4833,19 @@ function releaseTabResults(tab: Tab | undefined) {
           children: [
             {
               label: t("开始事务"),
+              action: "tx-begin",
               onClick: () => void txAction("begin"),
               disabled: !connected || Boolean(activeConn?.tx),
             },
             {
               label: t("提交"),
+              action: "tx-commit",
               onClick: () => void txAction("commit"),
               disabled: !connected || !activeConn?.tx,
             },
             {
               label: t("回滚"),
+              action: "tx-rollback",
               onClick: () => void txAction("rollback"),
               disabled: !connected || !activeConn?.tx,
             },
@@ -4828,72 +4856,117 @@ function releaseTabResults(tab: Tab | undefined) {
     return items;
   })();
 
+  // macOS 用系统菜单条：窗内 HTML 菜单条隐藏，菜单模型提交给主进程重建，
+  // 点击回传动作 id 后在最新模型里找回 onClick。其他平台照旧渲染 MenuBar。
+  const menuBarProps = {
+    isMac,
+    onNewConnection: () => setDialog({ initial: null }),
+    onImportNavicat: () => void importNavicat(),
+    onExportConnections: () => setExportConnections({ initialSelected: [] }),
+    onImportConnections: () => void importConnections(),
+    onNewQuery: newQueryTab,
+    onOpenSqlFile: () => void openSqlFile(),
+    recentSqlFiles: recentSql,
+    onOpenRecentSql: (path: string) => void openSqlPath(path),
+    onSaveSqlFile: () => void saveSqlFile(),
+    onEditCommand: (command: EditorCommand) => {
+      // 焦点在原生输入框时，菜单的编辑命令作用于它；否则交给 SQL 编辑器。
+      const active = document.activeElement;
+      if (command !== "format" && isTextField(active)) {
+        runTextFieldCommand(active, command);
+        return;
+      }
+      editorRef.current?.runCommand(command);
+    },
+    onOpenPanel: openSidePanel,
+    queryMenu,
+    onRefresh: () => {
+      if (activeTab) void refreshActive();
+      else if (ribbonConn) refreshNamespaces(ribbonConn);
+    },
+    onCloseTab: () => {
+      if (activeTab) void closeTab(activeTab.id);
+    },
+    onCloseAllTabs: () => void closeTabs(model.tabs.map((tab) => tab.id)),
+    onToggleInfo: () => setShowInfo((value) => !value),
+    onHistory: () => setSidePanel("history"),
+    onSnippets: () => setSidePanel("snippets"),
+    onSearch: () => {
+      const tab = modelRef.current.tabs.find(
+        (item) => item.id === modelRef.current.activeTab,
+      );
+      if (!tab || tab.kind !== "query") {
+        toast(t("请先打开一个查询标签页"));
+        return;
+      }
+      setSidePanel("search");
+    },
+    onSessions: () => {
+      setSessionsOpen(true);
+      refreshSessions();
+    },
+    onLocks: () => {
+      setLocksOpen(true);
+      refreshLocks();
+    },
+    onAiSettings: () => {
+      setSettingsTab("ai");
+      setSettingsOpen(true);
+    },
+    onSettings: () => {
+      setSettingsTab(undefined);
+      setSettingsOpen(true);
+    },
+    onShortcuts: () => setShortcutsOpen(true),
+    onCompareSchemas: () => setCompareOpen(true),
+    onTransfer: () => setTransferOpen(true),
+    onDataSync: () => setSyncOpen(true),
+    onAbout: () => {
+      // 版本号以安装包为准（package.json），不要再手写一份，免得改版时漏掉。
+      void getVersion()
+        .then((version) => toast(`Tessera ${version} · Rust + Electron`))
+        .catch(() => toast("Tessera · Rust + Electron"));
+    },
+  };
+  const menuModel = buildMenuBarMenus(menuBarProps);
+  menuModelRef.current = menuModel;
+  const nativeMenuJson = isMac ? JSON.stringify(toNativeMenus(menuModel)) : "";
+
+  // 模型变化（禁用态 / 最近文件 / 语言）才重发，避免每次渲染都重建系统菜单。
+  useEffect(() => {
+    if (!isMac || !nativeMenuJson) return;
+    setNativeMenu(JSON.parse(nativeMenuJson));
+  }, [isMac, nativeMenuJson]);
+
+  useEffect(() => {
+    if (!isMac) return;
+    const find = (items: MenuItem[], id: string): MenuItem | undefined => {
+      for (const item of items) {
+        if (item.action === id) return item;
+        const hit = item.children && find(item.children, id);
+        if (hit) return hit;
+      }
+      return undefined;
+    };
+    return onNativeMenuAction((id) => {
+      for (const menu of menuModelRef.current) {
+        const hit = find(menu.items, id);
+        if (hit?.onClick) {
+          hit.onClick();
+          return;
+        }
+      }
+    });
+  }, [isMac]);
+
   return (
     <div className="app" data-focus={focusMode ? "on" : undefined}>
-      <MenuBar
-        onNewConnection={() => setDialog({ initial: null })}
-        onImportNavicat={() => void importNavicat()}
-        onExportConnections={() => setExportConnections({ initialSelected: [] })}
-        onImportConnections={() => void importConnections()}
-        onNewQuery={newQueryTab}
-        onOpenSqlFile={() => void openSqlFile()}
-        recentSqlFiles={recentSql}
-        onOpenRecentSql={(path) => void openSqlPath(path)}
-        onSaveSqlFile={() => void saveSqlFile()}
-        onEditCommand={(command) => editorRef.current?.runCommand(command)}
-        onOpenPanel={openSidePanel}
-        queryMenu={queryMenu}
-        onRefresh={() => {
-          if (activeTab) void refreshActive();
-          else if (ribbonConn) refreshNamespaces(ribbonConn);
-        }}
-        onCloseTab={() => {
-          if (activeTab) void closeTab(activeTab.id);
-        }}
-        onCloseAllTabs={() =>
-          void closeTabs(model.tabs.map((tab) => tab.id))
-        }
-        onToggleInfo={() => setShowInfo((value) => !value)}
-        onHistory={() => setSidePanel("history")}
-        onSnippets={() => setSidePanel("snippets")}
-        onSearch={() => {
-          const tab = modelRef.current.tabs.find(
-            (item) => item.id === modelRef.current.activeTab,
-          );
-          if (!tab || tab.kind !== "query") {
-            toast(t("请先打开一个查询标签页"));
-            return;
-          }
-          setSidePanel("search");
-        }}
-        onSessions={() => {
-          setSessionsOpen(true);
-          refreshSessions();
-        }}
-        onLocks={() => {
-          setLocksOpen(true);
-          refreshLocks();
-        }}
-        onAiSettings={() => {
-          setSettingsTab("ai");
-          setSettingsOpen(true);
-        }}
-        onSettings={() => {
-          setSettingsTab(undefined);
-          setSettingsOpen(true);
-        }}
-        onShortcuts={() => setShortcutsOpen(true)}
-        onCompareSchemas={() => setCompareOpen(true)}
-        onTransfer={() => setTransferOpen(true)}
-        onDataSync={() => setSyncOpen(true)}
-        onAbout={() => {
-          // 版本号以安装包为准（package.json），不要再手写一份，免得改版时漏掉。
-          void getVersion()
-            .then((version) => toast(`Tessera ${version} · Rust + Electron`))
-            .catch(() => toast("Tessera · Rust + Electron"));
-        }}
-        onMenu={(x, y, items) => setMenu({ x, y, items })}
-      />
+      {!isMac && (
+        <MenuBar
+          {...menuBarProps}
+          onMenu={(x, y, items) => setMenu({ x, y, items })}
+        />
+      )}
       <Ribbon
         hasConnection={Boolean(ribbonConn)}
         connected={Boolean(ribbonConn && ribbonConn.status === "connected")}
@@ -6666,7 +6739,7 @@ function releaseTabResults(tab: Tab | undefined) {
       ) : null}
 
       {shortcutsOpen ? (
-        <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />
+        <ShortcutsDialog isMac={isMac} onClose={() => setShortcutsOpen(false)} />
       ) : null}
 
       {confirmState ? (

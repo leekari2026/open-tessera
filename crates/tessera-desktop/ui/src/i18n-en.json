@@ -874,6 +874,7 @@
   "已导出 {0}": "Exported {0}",
   "已导出 {0} 个对象 / {1} 行": "Exported {0} objects / {1} rows",
   "已导出 {0} 个对象（仅结构）": "Exported {0} objects (structure only)",
+  "注意：{0} 超过单表 100 万行上限，只导出了前 100 万行": "Note: {0} exceeded the 1,000,000-row-per-table limit; only the first 1,000,000 rows were exported",
   "已导出 {0}（{1} KB）": "Exported {0} ({1} KB)",
   "已导出到 {0}": "Exported to {0}",
   "已导入": "Imported",

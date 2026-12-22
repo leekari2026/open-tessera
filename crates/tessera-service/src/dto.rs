@@ -1328,9 +1328,10 @@ pub enum EventDto {
         message: String,
     },
     DumpDone {
-        sql: String,
+        path: String,
         tables: usize,
         rows: usize,
+        truncated_tables: Vec<String>,
     },
     DumpFailed {
         message: String,
@@ -1508,9 +1509,17 @@ impl From<SessionEvent> for EventDto {
             SessionEvent::SessionKilled { id } => EventDto::SessionKilled { id },
             SessionEvent::AlterDone { statements } => EventDto::AlterDone { statements },
             SessionEvent::AlterFailed { message } => EventDto::AlterFailed { message },
-            SessionEvent::DumpDone { sql, tables, rows } => {
-                EventDto::DumpDone { sql, tables, rows }
-            }
+            SessionEvent::DumpDone {
+                path,
+                tables,
+                rows,
+                truncated_tables,
+            } => EventDto::DumpDone {
+                path,
+                tables,
+                rows,
+                truncated_tables,
+            },
             SessionEvent::DumpFailed { message } => EventDto::DumpFailed { message },
             SessionEvent::DumpProgress {
                 tables_done,
