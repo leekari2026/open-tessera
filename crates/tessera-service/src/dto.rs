@@ -386,6 +386,36 @@ impl From<tessera_core::NavicatImport> for NavicatImportDto {
     }
 }
 
+/// Tessera 连接文件（`.tconn`）导入结果。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionImportDto {
+    pub imported: Vec<ProfileDto>,
+    pub skipped: Vec<SkippedDto>,
+    pub warnings: Vec<String>,
+    /// 文件包含加密密码但没有提供口令；此时尚未导入任何连接。
+    pub needs_passphrase: bool,
+}
+
+impl From<tessera_core::ConnectionImport> for ConnectionImportDto {
+    fn from(result: tessera_core::ConnectionImport) -> Self {
+        Self {
+            imported: result.profiles.iter().map(ProfileDto::from).collect(),
+            skipped: result
+                .skipped
+                .into_iter()
+                .map(|item| SkippedDto {
+                    name: item.name,
+                    conn_type: item.conn_type,
+                    reason: item.reason,
+                })
+                .collect(),
+            warnings: result.warnings,
+            needs_passphrase: result.needs_passphrase,
+        }
+    }
+}
+
 /// 一个服务端会话（会话管理面板）。
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -3,6 +3,7 @@
 use crate::dto::{
     json_to_value, CellInput, CellValueDto, DriverDto, DropTargetInput, DumpInput, EventDto,
     MemoryBudgetDto, AlterStatementDto, ColumnChangeDto, DiagnosticDto, ModifiedTableDto, NavicatImportDto,
+    ConnectionImportDto,
     TextFilePreviewDto,
     ProfileDto, ProfileInput, ResultDto, RowsChunkDto, SavedQueryInput, SchemaCompareResult,
     SchemaGraphDto, ScopeDto, ScriptInput, SortKeyInput, SqlParamDto, TableAlterInput, TableChangesInput,
@@ -308,6 +309,70 @@ fn unique_name(taken: &[String], name: &str) -> String {
         }
     }
     format!("{name} ({})", tessera_core::profile::new_id())
+}
+
+/// 把选中的连接导出成 Tessera 连接文件（`.tconn`）。
+///
+/// 密码默认不导出；勾选包含密码时必须带口令，文件里保存的是加密后的
+/// 密码块，明文不会落盘。
+#[hostshim::command(rename_all = "camelCase")]
+pub fn export_connections(
+    state: State<'_, AppState>,
+    path: String,
+    profile_ids: Vec<String>,
+    include_passwords: bool,
+    passphrase: Option<String>,
+) -> Result<usize, String> {
+    if profile_ids.is_empty() {
+        return Err(String::from("请选择要导出的连接"));
+    }
+    let store = state.profiles()?;
+    let mut profiles = Vec::with_capacity(profile_ids.len());
+    for id in &profile_ids {
+        let profile = store
+            .get(id)
+            .ok_or_else(|| format!("连接不存在: {id}"))?;
+        profiles.push(profile.clone());
+    }
+    let options = tessera_core::ConnectionExportOptions {
+        include_passwords,
+        passphrase,
+    };
+    let text =
+        tessera_core::export_connections(&profiles, &options).map_err(|e| e.to_string())?;
+    std::fs::write(&path, text)
+        .map_err(|e| format!("写入文件失败（{path}）: {e}"))?;
+    Ok(profiles.len())
+}
+
+/// 导入 Tessera 连接文件（`.tconn`）。
+///
+/// 文件里有加密密码时必须提供口令；导入的连接会重新分配 id 和重名后缀。
+#[hostshim::command(rename_all = "camelCase")]
+pub fn import_connections(
+    state: State<'_, AppState>,
+    path: String,
+    passphrase: Option<String>,
+) -> Result<ConnectionImportDto, String> {
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("读取文件失败（{path}）: {e}"))?;
+    let mut result =
+        tessera_core::import_connections(&text, passphrase.as_deref()).map_err(|e| e.to_string())?;
+    if result.needs_passphrase {
+        return Ok(ConnectionImportDto::from(result));
+    }
+
+    let mut store = state.profiles()?;
+    let mut taken: Vec<String> = store.profiles().iter().map(|p| p.name.clone()).collect();
+    for profile in &mut result.profiles {
+        profile.name = unique_name(&taken, &profile.name);
+        taken.push(profile.name.clone());
+    }
+    for profile in result.profiles.iter().cloned() {
+        store.update(profile);
+    }
+    store.save().map_err(|e| e.to_string())?;
+    Ok(ConnectionImportDto::from(result))
 }
 
 #[hostshim::command(rename_all = "camelCase")]

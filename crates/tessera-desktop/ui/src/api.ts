@@ -2,6 +2,7 @@ import { invoke } from "./platform/core";
 import type { AiChatInput, AiSettings } from "./ai";
 import type {
   AvailableExtension,
+  ConnectionImportResult,
   Driver,
   DumpInput,
   ExplainOptions,
@@ -41,6 +42,22 @@ export const api = {
   /** 导入 Navicat 导出的连接文件（.ncx）。 */
   importNavicatNcx: (path: string) =>
     invoke<NavicatImportResult>("import_navicat_ncx", { path }),
+  /** 导出 Tessera 连接文件（.tconn）。 */
+  exportConnections: (
+    path: string,
+    profileIds: string[],
+    includePasswords: boolean,
+    passphrase: string | null,
+  ) =>
+    invoke<number>("export_connections", {
+      path,
+      profileIds,
+      includePasswords,
+      passphrase,
+    }),
+  /** 导入 Tessera 连接文件（.tconn）。 */
+  importConnections: (path: string, passphrase: string | null) =>
+    invoke<ConnectionImportResult>("import_connections", { path, passphrase }),
   testProfile: (input: ProfileInput) => invoke<string>("test_profile", { input }),
 
   connect: (profileId: string) => invoke<string>("connect", { profileId }),

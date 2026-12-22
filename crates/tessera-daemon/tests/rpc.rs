@@ -136,6 +136,77 @@ fn startup_log_lands_in_the_isolated_data_dir() {
 }
 
 #[test]
+fn connection_file_export_and_import_roundtrip() {
+    let mut daemon = Daemon::start();
+
+    // 先建一条带密码的连接，再导出成 .tconn。
+    let saved = daemon.call(
+        "save_profile",
+        json!({
+            "input": {
+                "name": "导出测试",
+                "driver": "mysql",
+                "host": "192.0.2.10",
+                "port": 3306,
+                "user": "demo_user",
+                "database": "app",
+                "password": "demo-pass",
+                "connectionType": "test",
+                "group": "公司/测试",
+                "color": "#336699"
+            }
+        }),
+    );
+    let profile_id = saved["result"]["id"].as_str().expect("保存连接").to_string();
+
+    let file = daemon.dir.join("connections.tconn");
+    let exported = daemon.call(
+        "export_connections",
+        json!({
+            "path": file.to_string_lossy(),
+            "profileIds": [profile_id],
+            "includePasswords": true,
+            "passphrase": "file-passphrase"
+        }),
+    );
+    assert_eq!(exported["result"], 1, "导出条数: {exported}");
+    let text = std::fs::read_to_string(&file).expect("读取导出文件");
+    assert!(!text.contains("demo-pass"), "导出文件不应出现明文密码");
+
+    // 不带口令：明确要求补口令，不写入任何连接。
+    let pending = daemon.call(
+        "import_connections",
+        json!({ "path": file.to_string_lossy(), "passphrase": null }),
+    );
+    assert_eq!(pending["result"]["needsPassphrase"], true);
+    assert_eq!(pending["result"]["imported"].as_array().unwrap().len(), 0);
+
+    // 带正确口令：导入成功，密码可解密，名字与 id 都重新分配。
+    let imported = daemon.call(
+        "import_connections",
+        json!({ "path": file.to_string_lossy(), "passphrase": "file-passphrase" }),
+    );
+    let imported_profiles = imported["result"]["imported"].as_array().expect("导入结果");
+    assert_eq!(imported_profiles.len(), 1);
+    let imported = &imported_profiles[0];
+    assert_eq!(imported["name"], "导出测试 (2)");
+    assert_ne!(imported["id"].as_str().unwrap(), profile_id);
+    assert_eq!(imported["hasPassword"], true);
+    assert_eq!(imported["group"], "公司/测试");
+    assert_eq!(imported["color"], "#336699");
+
+    // 口令错误时给出明确错误。
+    let wrong = daemon.call(
+        "import_connections",
+        json!({ "path": file.to_string_lossy(), "passphrase": "wrong" }),
+    );
+    assert!(wrong["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("口令错误"));
+}
+
+#[test]
 fn malformed_json_and_eof() {
     let mut daemon = Daemon::start();
     writeln!(daemon.stdin.as_mut().unwrap(), "{{not json").unwrap();

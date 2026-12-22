@@ -5,6 +5,7 @@
 pub mod alter;
 pub mod driver;
 pub mod data_sync;
+pub mod connection_file;
 pub mod debug;
 pub mod dependency;
 pub mod dump;
@@ -48,6 +49,10 @@ pub use driver::{
     TableQuery,
 };
 pub use data_sync::{diff_rows, RowChange, SyncPlan};
+pub use connection_file::{
+    export_connections, import_connections, ConnectionExportOptions, ConnectionImport,
+    ConnectionSkipped,
+};
 pub use debug::{
     DebugBreakpoint, DebugEvent, DebugFinish, DebugFrame, Debugger, DebugStarted, DebugStep,
     DebugStop, DebugTarget, DebugVariable,

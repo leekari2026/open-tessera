@@ -6,6 +6,10 @@ import { t } from "../i18n";
 type Props = {
   onNewConnection: () => void;
   onImportNavicat: () => void;
+  /** 导出 Tessera 连接文件（.tconn）。 */
+  onExportConnections: () => void;
+  /** 导入 Tessera 连接文件（.tconn）。 */
+  onImportConnections: () => void;
   onNewQuery: () => void;
   /** 打开 .sql 文件到新标签页。 */
   onOpenSqlFile: () => void;
@@ -59,6 +63,8 @@ type Props = {
 export function MenuBar({
   onNewConnection,
   onImportNavicat,
+  onExportConnections,
+  onImportConnections,
   onNewQuery,
   onOpenSqlFile,
   recentSqlFiles,
@@ -91,6 +97,8 @@ export function MenuBar({
       items: [
         { label: t("新建连接..."), onClick: onNewConnection },
         { label: t("导入 Navicat 连接..."), onClick: onImportNavicat },
+        { label: t("导入连接..."), onClick: onImportConnections },
+        { label: t("导出连接..."), onClick: onExportConnections },
         { label: t("新建查询"), onClick: onNewQuery },
         { separator: true },
         { label: t("打开 SQL 文件..."), onClick: onOpenSqlFile },

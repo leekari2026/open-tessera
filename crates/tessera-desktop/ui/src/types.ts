@@ -325,6 +325,15 @@ export type NavicatImportResult = {
   warnings: string[];
 };
 
+/** Tessera 连接文件（`.tconn`）导入结果。 */
+export type ConnectionImportResult = {
+  imported: Profile[];
+  skipped: SkippedConnection[];
+  warnings: string[];
+  /** 文件包含加密密码但没有提供口令；此时尚未导入任何连接。 */
+  needsPassphrase: boolean;
+};
+
 export type TableKind = "table" | "view" | "matview" | "sequence";
 
 export type ColumnInfo = {

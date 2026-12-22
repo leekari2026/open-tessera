@@ -4,6 +4,8 @@ import { t } from "../i18n";
 
 type Props = {
   result: NavicatImportResult;
+  /** 对话框标题；默认是 Navicat 导入。 */
+  title?: string;
   onClose: () => void;
 };
 
@@ -11,7 +13,7 @@ type Props = {
  * 连接导入的汇总。被跳过的连接和密码警告集中展示，
  * 避免用户以为「全部导入成功」。
  */
-export function ImportResultDialog({ result, onClose }: Props) {
+export function ImportResultDialog({ result, title, onClose }: Props) {
   const { imported, skipped, warnings } = result;
   const total = imported.length + skipped.length;
 
@@ -22,7 +24,7 @@ export function ImportResultDialog({ result, onClose }: Props) {
         onMouseDown={(event) => event.stopPropagation()}
       >
         <div className="modal-head">
-          <h2>{t("导入 Navicat 连接")}</h2>
+          <h2>{title ?? t("导入 Navicat 连接")}</h2>
           <button className="icon-btn" onClick={onClose} title={t("关闭")}>
             <Icon name="close" size={12} />
           </button>

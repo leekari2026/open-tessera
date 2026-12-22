@@ -13,6 +13,10 @@ type Props = {
   width?: number;
   onNewConnection: () => void;
   onImportNavicat: () => void;
+  /** 导入 Tessera 连接文件（.tconn）。 */
+  onImportConnections: () => void;
+  /** 导出 Tessera 连接文件（.tconn），从连接右键进来时预选该连接。 */
+  onExportConnections: (profileIds?: string[]) => void;
   onOpenConnection: (profile: Profile) => void;
   onCloseConnection: (conn: Conn) => void;
   onEditProfile: (profile: Profile) => void;
@@ -86,6 +90,8 @@ export function Sidebar({
   width,
   onNewConnection,
   onImportNavicat,
+  onImportConnections,
+  onExportConnections,
   onOpenConnection,
   onCloseConnection,
   onEditProfile,
@@ -205,6 +211,10 @@ export function Sidebar({
     }
     items.push({ separator: true });
     items.push({ label: t("编辑连接..."), onClick: () => onEditProfile(profile) });
+    items.push({
+      label: t("导出连接..."),
+      onClick: () => onExportConnections([profile.id]),
+    });
     items.push({
       label: t("删除连接"),
       danger: true,
@@ -360,6 +370,8 @@ export function Sidebar({
               {t("新建一个")}</button>
             {t("，或")}<button className="link" onClick={onImportNavicat}>
               {t("导入 Navicat 连接")}</button>
+            {t("，或")}<button className="link" onClick={onImportConnections}>
+              {t("导入 Tessera 连接")}</button>
             。
           </div>
         ) : null}

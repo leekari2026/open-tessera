@@ -66,6 +66,25 @@ struct ArgsImportNavicatNcx {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct ArgsExportConnections {
+    path: String,
+    profile_ids: Vec<String>,
+    #[serde(default)]
+    include_passwords: bool,
+    #[serde(default)]
+    passphrase: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ArgsImportConnections {
+    path: String,
+    #[serde(default)]
+    passphrase: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ArgsTestProfile {
     input: ProfileInput,
 }
@@ -867,6 +886,24 @@ pub fn dispatch(state: &Arc<AppState>, sink: &Sink, method: &str, params: Value)
         "import_navicat_ncx" => {
             let args: ArgsImportNavicatNcx = args_from(params)?;
             value_of(tessera_service::commands::import_navicat_ncx(shim::State::new(state.as_ref()), args.path)?)
+        }
+        "export_connections" => {
+            let args: ArgsExportConnections = args_from(params)?;
+            value_of(tessera_service::commands::export_connections(
+                shim::State::new(state.as_ref()),
+                args.path,
+                args.profile_ids,
+                args.include_passwords,
+                args.passphrase,
+            )?)
+        }
+        "import_connections" => {
+            let args: ArgsImportConnections = args_from(params)?;
+            value_of(tessera_service::commands::import_connections(
+                shim::State::new(state.as_ref()),
+                args.path,
+                args.passphrase,
+            )?)
         }
         "test_profile" => {
             let args: ArgsTestProfile = args_from(params)?;

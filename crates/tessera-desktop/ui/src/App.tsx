@@ -158,7 +158,9 @@ import {
   type ScriptErrorChoice,
 } from "./components/ScriptErrorDialog";
 import { ConnectionDialog } from "./components/ConnectionDialog";
+import { ConnectionExportDialog } from "./components/ConnectionExportDialog";
 import { ImportResultDialog } from "./components/ImportResultDialog";
+import { PassphraseDialog } from "./components/PassphraseDialog";
 import { ErrorDialog } from "./components/ErrorDialog";
 import {
   appendError,
@@ -365,6 +367,18 @@ export default function App() {
   const [importResult, setImportResult] = useState<NavicatImportResult | null>(
     null,
   );
+  /** 导入结果对话框的标题；`undefined` 时沿用默认的 Navicat 标题。 */
+  const [importResultTitle, setImportResultTitle] = useState<string | undefined>(
+    undefined,
+  );
+  /** 导出连接对话框：`null` 关闭；`initialSelected` 为预选的连接 id。 */
+  const [exportConnections, setExportConnections] = useState<{
+    initialSelected: string[];
+  } | null>(null);
+  /** 导入 .tconn 需要口令时的待处理文件。 */
+  const [passphraseRequest, setPassphraseRequest] = useState<{
+    path: string;
+  } | null>(null);
   /**
    * 错误弹窗的队列，屏幕上只显示第一条，关掉再显示下一条。
    *
@@ -2147,6 +2161,40 @@ export default function App() {
       const result = await api.importNavicatNcx(path);
       const profiles = await api.listProfiles();
       dispatch({ type: "setProfiles", profiles });
+      setImportResultTitle(undefined);
+      setImportResult(result);
+    } catch (error) {
+      toast(String(error));
+    }
+  }, [toast]);
+
+  /**
+   * 导入 Tessera 连接文件（.tconn）：选文件 → 后端解析并落盘 → 汇总对话框。
+   * 文件带加密密码时先问口令，再重新调用后端。
+   */
+  const importConnections = useCallback(async () => {
+    let path: string | null = null;
+    try {
+      path = await openDialog({
+        title: t("导入连接"),
+        multiple: false,
+        directory: false,
+        filters: [{ name: t("Tessera 连接文件"), extensions: ["tconn"] }],
+      });
+    } catch (error) {
+      toast(String(error));
+      return;
+    }
+    if (!path) return;
+    try {
+      const result = await api.importConnections(path, null);
+      if (result.needsPassphrase) {
+        setPassphraseRequest({ path });
+        return;
+      }
+      const profiles = await api.listProfiles();
+      dispatch({ type: "setProfiles", profiles });
+      setImportResultTitle(t("导入连接"));
       setImportResult(result);
     } catch (error) {
       toast(String(error));
@@ -4785,6 +4833,8 @@ function releaseTabResults(tab: Tab | undefined) {
       <MenuBar
         onNewConnection={() => setDialog({ initial: null })}
         onImportNavicat={() => void importNavicat()}
+        onExportConnections={() => setExportConnections({ initialSelected: [] })}
+        onImportConnections={() => void importConnections()}
         onNewQuery={newQueryTab}
         onOpenSqlFile={() => void openSqlFile()}
         recentSqlFiles={recentSql}
@@ -4917,6 +4967,10 @@ function releaseTabResults(tab: Tab | undefined) {
         model={model}
         onNewConnection={() => setDialog({ initial: null })}
         onImportNavicat={() => void importNavicat()}
+        onExportConnections={(profileIds) =>
+          setExportConnections({ initialSelected: profileIds ?? [] })
+        }
+        onImportConnections={() => void importConnections()}
         onOpenConnection={connectProfile}
         onCloseConnection={disconnect}
         onEditProfile={(profile) => setDialog({ initial: profile })}
@@ -6285,7 +6339,44 @@ function releaseTabResults(tab: Tab | undefined) {
       {importResult ? (
         <ImportResultDialog
           result={importResult}
-          onClose={() => setImportResult(null)}
+          title={importResultTitle}
+          onClose={() => {
+            setImportResult(null);
+            setImportResultTitle(undefined);
+          }}
+        />
+      ) : null}
+
+      {exportConnections ? (
+        <ConnectionExportDialog
+          profiles={model.profiles}
+          initialSelected={exportConnections.initialSelected}
+          onClose={() => setExportConnections(null)}
+          onToast={toast}
+        />
+      ) : null}
+
+      {passphraseRequest ? (
+        <PassphraseDialog
+          title={t("输入口令")}
+          description={t("这个连接文件里的密码已用口令加密，请输入导出时设置的口令。")}
+          onSubmit={async (passphrase) => {
+            try {
+              const result = await api.importConnections(
+                passphraseRequest.path,
+                passphrase,
+              );
+              const profiles = await api.listProfiles();
+              dispatch({ type: "setProfiles", profiles });
+              setPassphraseRequest(null);
+              setImportResult(result);
+              setImportResultTitle(t("导入连接"));
+              return null;
+            } catch (error) {
+              return String(error);
+            }
+          }}
+          onCancel={() => setPassphraseRequest(null)}
         />
       ) : null}
 
